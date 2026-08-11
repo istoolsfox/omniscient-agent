@@ -14,12 +14,15 @@ class LLMClient:
         self.client = OpenAI(api_key=settings.deepseek_api_key, base_url=settings.deepseek_base_url)
 
     def chat(self, messages: list[dict], temperature: float = 0.7, max_tokens: int = 1024) -> str:
-        """messages: [{"role": "system"|"user"|"assistant", "content": "..."}]"""
+        """messages: [{"role": "system"|"user"|"assistant", "content": "..."}]
+        关闭 DeepSeek 的 thinking 模式，避免思考内容耗尽 max_tokens 导致 content 为空。
+        """
         resp = self.client.chat.completions.create(
             model=settings.chat_model,
             messages=messages,
             temperature=temperature,
             max_tokens=max_tokens,
+            extra_body={"thinking": {"type": "disabled"}},
         )
         return resp.choices[0].message.content or ""
 
