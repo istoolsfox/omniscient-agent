@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "omniscient-agent"
+version = "0.1.0"
+description = "个人全知Agent - 三层记忆系统后端（核心画像/工作层/知识库）"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "sqlalchemy>=2.0",
+    "alembic>=1.13",
+    "psycopg[binary]>=3.2",
+    "pgvector>=0.3",
+    "pydantic-settings>=2.4",
+    "openai>=1.40",
+    "apscheduler>=3.10",
+]
+
+[tool.setuptools.packages.find]
+include = ["app*"]
