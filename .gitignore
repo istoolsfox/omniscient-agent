@@ -2,6 +2,9 @@
 # 包含真实 API key / 数据库密码
 .env
 
+# ===== 第三方框架（OpenHarness 作为运行时依赖，按 docs/OHMO_SETUP.md 安装）=====
+OpenHarness/
+
 # ===== Python =====
 __pycache__/
 *.py[cod]
