@@ -5,7 +5,41 @@
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![Framework: OpenHarness](https://img.shields.io/badge/framework-OpenHarness-blue)
 ![Language: Python](https://img.shields.io/badge/language-Python-3776AB)
-![Status: v0.1](https://img.shields.io/badge/status-v0.1-orange)
+![Status: v0.2](https://img.shields.io/badge/status-v0.2-blue)
+
+## 🆕 本次重大更新：类人对话模式（Reply Decision Layer）
+
+**让 AI 像真人一样聊天——懂得倾听，而不是用户发一句回一句。**
+
+日常使用中，用户经常会连续倾诉（讲一件事、倒苦水、说感受），这时 AI 应该保持倾听、不打断，
+在合适的时候才插话，实现"**用户发几句，AI 回一句**"的自然节奏。
+
+实现：在 ohmo 对话入口前加了一层 **回复时机决策器**（`backend/chat/decider.py`），每次用户消息先由大模型判断三种状态：
+
+| 决策 | 含义 | 行为 |
+|---|---|---|
+| `reply_now` | 正常对话 / 用户寻求回应 | 立即回复（你一句我一句） |
+| `listening` | 用户在倾诉、连续输出 | **保持倾听**，缓存消息，不打断 |
+| `nudge` | 倾诉中适合轻插一句 | 插一句"嗯嗯，我在听"，继续倾听 |
+
+**多句一答**：`listening` 期间的用户消息会被缓存，当决策转为 `reply_now` 时，
+缓存的多条消息合并为一次发给 ohmo 回复 → 实现"用户发几句你一句"。
+
+**决策信号**：消息长度、倾诉语气词（"唉/我跟你讲/说实话/压力好大"）、话题连续性、发言间隔时间、是否开放式叙述。
+DeepSeek 判断，thinking 模式已关闭保证快速稳定。
+
+真实效果（验收实录）：
+
+```
+你 > 唉，最近压力真的好大，一个人在这边打拼好累
+    （正在倾听…已缓存 1 条）        ← AI 不打断
+你 > 而且今天还被领导说了，感觉特别委屈
+    （正在倾听…已缓存 2 条）        ← AI 继续倾听
+你 > 你觉得我该怎么办
+AI > 春刚，先别急着消化这些，我在。一个人在外面打拼…   ← 合并 3 条一次共情回复
+```
+
+体验方式：`backend/chat/ohmo_chat.py`（CLI 交互入口，详见下文"使用"）。
 
 ## ✨ 项目定位
 
@@ -33,6 +67,19 @@
 4. 定制人格与用户画像（`~/.ohmo/soul.md`、`~/.ohmo/user.md`，模板见 `docs/soul.template.md`、`docs/user.template.md`）
 5. 开启记忆自进化（autodream / memory_extract）
 
+## 💬 使用（类人对话模式）
+
+```bash
+# WSL 内启动类人对话（自动判断该立即回还是倾听）
+<OpenHarness>/.venv/bin/python backend/chat/ohmo_chat.py
+```
+
+- 正常聊天：你一句我一句，立即回复
+- 倾诉/连续输出：AI 保持倾听（缓存消息不打断），合适时插话，停顿时多句合并一次回复
+- 输入 `/quit` 退出
+
+技术实现：`backend/chat/decider.py`（回复时机决策器）+ `backend/chat/ohmo_chat.py`（CLI 入口）。
+
 ## 📂 项目结构
 
 ```
@@ -42,8 +89,12 @@
 │   ├── OHMO_SETUP.md          # 环境搭建 + ohmo 配置 + 验收说明
 │   ├── soul.template.md       # SOUL.md 人格模板（高情商/有性格/主动关心）
 │   └── user.template.md       # user.md 用户画像模板
-├── backend/scripts/
-│   └── acceptance_ohmo.py     # 端到端验收脚本（对话→记忆提取→画像沉淀→跨话题召回）
+├── backend/
+│   ├── chat/
+│   │   ├── decider.py         # ⭐ 回复时机决策器（reply_now/listening/nudge）
+│   │   └── ohmo_chat.py       # 类人对话 CLI 入口（倾听 + 多句一答）
+│   └── scripts/
+│       └── acceptance_ohmo.py # 端到端验收脚本（对话→记忆提取→画像沉淀→跨话题召回）
 ├── 记忆系统设计方案.md         # 需求期设计文档（供参考）
 └── 项目说明.md                # 原始项目说明
 ```
