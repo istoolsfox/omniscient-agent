@@ -67,11 +67,16 @@ AI > 春刚，先别急着消化这些，我在。一个人在外面打拼…   
 4. 定制人格与用户画像（`~/.ohmo/soul.md`、`~/.ohmo/user.md`，模板见 `docs/soul.template.md`、`docs/user.template.md`）
 5. 开启记忆自进化（autodream / memory_extract）
 
+> ⚠️ **安全提醒**：早期提交曾把 DeepSeek API key 写死在代码里（已进 git 历史）。
+> 如果克隆的是旧版本，请先去 DeepSeek 控制台**吊销并重新生成** key；新代码只从
+> `backend/.env` 或环境变量读取，绝不写死。
+
 ## 💬 使用（类人对话模式）
 
 ```bash
-# WSL 内启动类人对话（自动判断该立即回还是倾听）
-<OpenHarness>/.venv/bin/python backend/chat/ohmo_chat.py
+# 1) 配置 backend/.env（DEEPSEEK_API_KEY 必填，参考 backend/.env.example）
+# 2) 用装有 openai 的 Python 运行（macOS / WSL 均可）
+python backend/chat/ohmo_chat.py
 ```
 
 - 正常聊天：你一句我一句，立即回复
@@ -93,13 +98,26 @@ AI > 春刚，先别急着消化这些，我在。一个人在外面打拼…   
 │   ├── chat/
 │   │   ├── decider.py         # ⭐ 回复时机决策器（reply_now/listening/nudge）
 │   │   └── ohmo_chat.py       # 类人对话 CLI 入口（倾听 + 多句一答）
-│   └── scripts/
-│       └── acceptance_ohmo.py # 端到端验收脚本（对话→记忆提取→画像沉淀→跨话题召回）
+│   ├── users.py               # 多用户数据隔离（沙箱 + 环境隔离 + 文件锁）
+│   ├── multi_user.py          # 多用户对话服务（按用户会话状态）
+│   ├── evolution.py           # 自主进化（每用户 memory_extract + 守护）
+│   ├── server.py              # FastAPI 多用户 HTTP 服务
+│   ├── scripts/
+│   │   └── acceptance_ohmo.py # 端到端验收脚本（对话→记忆提取→画像沉淀→跨话题召回）
+│   └── tests/                 # 单元测试（decider / users / service / server）
 ├── 记忆系统设计方案.md         # 需求期设计文档（供参考）
 └── 项目说明.md                # 原始项目说明
 ```
 
 > 说明：OpenHarness 作为运行时依赖按 docs 安装，不提交进仓库（见 `.gitignore`）。
+
+## 👥 多用户模式
+
+```bash
+python backend/server.py --port 8000   # 启动多用户 HTTP 服务
+```
+
+每个用户独立沙箱（数据隔离）+ 每用户自主进化，详见 **[docs/MULTI_USER.md](docs/MULTI_USER.md)**。
 
 ## 📚 多学科知识库（ohmo skills）
 
@@ -123,8 +141,7 @@ AI > 春刚，先别急着消化这些，我在。一个人在外面打拼…   
 ## ✅ 端到端验收
 
 ```bash
-cd backend
-<OpenHarness>/.venv/bin/python scripts/acceptance_ohmo.py
+python backend/scripts/acceptance_ohmo.py
 ```
 
 预期输出：

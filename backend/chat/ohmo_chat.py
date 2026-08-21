@@ -1,7 +1,4 @@
-"""ohmo 类人对话入口（CLI 包装器）——集成回复时机决策层。
-
-用法（WSL 内，需已配置 ohmo + DeepSeek）：
-    /mnt/c/.../OpenHarness/.venv/bin/python backend/chat/ohmo_chat.py
+"""ohmo 类人对话入口（CLI 包装器）——集成回复时机决策层 + 多用户隔离。
 
 行为：
 - 正常聊天：你一句我一句，每条立即回复（reply_now）
@@ -10,52 +7,138 @@
   实现"用户发几句你一句"。
 - 倾诉中轻插：决策为 nudge 时，输出一句简短的插话，继续倾听。
 
-技术要点：
-- 决策由 backend/chat/decider.py 的 ReplyDecider 完成（LLM 判断）
-- 合并的多句用换行拼接，同一消息发给 ohmo（--continue 延续会话）
-- 每条消息都会进 ohmo 会话历史（合并发送前先逐条落库，保证记忆完整）
+多用户：
+- 每个 user_id 拥有独立沙箱（sessions/ 会话日志、.ohmo 记忆、.openharness 配置），
+  ohmo 子进程通过 HOME/OHMO_RUN_DIR/OPENHARNESS_MEMORY_DIR 环境变量锁定在沙箱内；
+- 同一用户的 ohmo 调用用文件锁串行化，防止记忆并发写坏；
+- 会话记录追加到沙箱 sessions/chat.jsonl，供自主进化（backend/evolution.py）消费。
+
+配置（backend/.env 或环境变量，详见 backend/.env.example）：
+- DEEPSEEK_API_KEY：必填（决策层用）
+- OHMO_BIN：ohmo 可执行文件（缺省从 PATH 找）
+- OHMO_PROFILE：缺省 deepseek
+- NUDGE_MIN_INTERVAL：倾诉中轻插的最短间隔秒数（缺省 40）
+- OMNISCIENT_ROOT：用户沙箱根目录（缺省 ~/.omniscient）
+
+运行：
+    python backend/chat/ohmo_chat.py                    # 默认 local 用户
+    python backend/chat/ohmo_chat.py --user alice       # 指定用户
 """
 
 from __future__ import annotations
 
+import argparse
 import os
+import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+_BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
+_CHAT_DIR = str(Path(__file__).resolve().parent)
+for _p in (_BACKEND_DIR, _CHAT_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
+from config import getenv, ohmo_bin, require_env  # noqa: E402
 from decider import ReplyDecider  # noqa: E402
+from users import User, append_session_log, ensure_user, user_env, user_lock  # noqa: E402
 
-OHMO = "/mnt/c/Users/PC/Desktop/个人项目/个人全知Agent/OpenHarness/.venv/bin/ohmo"
-PROFILE = "deepseek"
-RUN_CWD = "/root"  # ohmo 会在 cwd 下创建 .openharness 配置，必须用可写目录
-DEEPSEEK_KEY = os.environ.get("DEEPSEEK_API_KEY") or "sk-3110da659d8645389fb8b359ac34d65c"
-
-# 倾诉中"轻插一句"的最短间隔（秒）——避免插得太频繁
-NUDGE_MIN_INTERVAL = 40.0
+PROFILE = getenv("OHMO_PROFILE", "deepseek")
+NUDGE_MIN_INTERVAL = float(getenv("NUDGE_MIN_INTERVAL", "40"))
+RECENT_CAP = 60  # 决策上下文上限，防止长会话无限增长
 
 
-def run_ohmo(prompt: str, *, cont: bool = True) -> str:
-    """调用 ohmo 单轮对话，返回回复文本。cont=True 延续最近会话。"""
-    cmd = [OHMO, "--profile", PROFILE, "-p", prompt]
+def _ohmo_path() -> str:
+    """每次调用动态解析 ohmo 路径（尊重运行期修改的 OHMO_BIN）。"""
+    return ohmo_bin()
+
+
+def _ohmo_available() -> bool:
+    OHMO = _ohmo_path()
+    if os.path.isabs(OHMO):
+        return os.path.isfile(OHMO)
+    return shutil.which(OHMO) is not None
+
+
+def run_ohmo(prompt: str, *, cont: bool, user: User) -> tuple[bool, str]:
+    """在用户沙箱内调用 ohmo 单轮对话。
+
+    返回 (成功?, 文本)。失败/超时不返回占位回复，避免污染对话历史。
+    """
+    OHMO = _ohmo_path()
+    cmd = [OHMO, "--workspace", str(user.home / ".ohmo"), "--profile", PROFILE, "-p", prompt]
     if cont:
         cmd.append("--continue")
+    env = user_env(user)
+    with user_lock(user):
+        try:
+            r = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                cwd=str(user.home),
+                env=env,
+            )
+        except subprocess.TimeoutExpired:
+            return False, "ohmo 调用超时（180 秒），请稍后重试"
+        except OSError as exc:
+            return False, f"无法运行 ohmo（{OHMO}）：{exc}"
+    if r.returncode != 0:
+        detail = (r.stderr or r.stdout or "").strip()
+        return False, f"ohmo 调用失败（exit {r.returncode}）{('：' + detail[-300:]) if detail else ''}"
+    out = r.stdout.strip()
+    if not out:
+        return False, "ohmo 返回了空回复"
+    return True, out
+
+
+def _push(recent: list[dict[str, str]], entry: dict[str, str]) -> list[dict[str, str]]:
+    recent.append(entry)
+    return recent[-RECENT_CAP:]
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="个人全知Agent 类人对话入口")
+    parser.add_argument(
+        "--user",
+        default=os.environ.get("OMNISCIENT_USER") or "local",
+        help="用户 ID（缺省 local；不存在则自动创建沙箱）",
+    )
+    args = parser.parse_args(argv)
+
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=180, cwd=RUN_CWD)
-        return r.stdout.strip()
-    except subprocess.TimeoutExpired:
-        return "[超时，请重试]"
+        api_key = require_env(
+            "DEEPSEEK_API_KEY",
+            hint="参考 backend/.env.example 创建 backend/.env，或在环境变量中设置。",
+        )
+    except RuntimeError as exc:
+        print(exc, file=sys.stderr)
+        return 1
 
+    if not _ohmo_available():
+        print(
+            f"找不到 ohmo 可执行文件：{_ohmo_path()}\n"
+            "请先按 docs/OHMO_SETUP.md 安装 OpenHarness，或用 OHMO_BIN 指定路径。",
+            file=sys.stderr,
+        )
+        return 1
 
-def main() -> int:
-    decider = ReplyDecider(api_key=DEEPSEEK_KEY)
-    recent: list[dict[str, str]] = []      # 决策上下文（最近对话）
-    pending: list[str] = []                # 倾听中缓存的用户消息
-    last_reply_ts = 0.0                    # 上次 AI 回复时间（决策用）
+    try:
+        user = ensure_user(args.user)
+    except Exception as exc:
+        print(f"用户初始化失败：{exc}", file=sys.stderr)
+        return 1
+
+    decider = ReplyDecider(api_key=api_key)
+    recent: list[dict[str, str]] = []  # 决策上下文（最近对话）
+    pending: list[str] = []            # 倾听中缓存的用户消息
+    last_reply_ts = 0.0                # 上次 AI 回复时间（决策用）
     session_started = False
 
-    print("个人全知Agent —— 类人对话模式（直接说，我在听；输入 /quit 退出）\n")
+    print(f"个人全知Agent [user: {user.user_id}] —— 类人对话模式（直接说，我在听；输入 /quit 退出）\n")
 
     while True:
         try:
@@ -73,7 +156,7 @@ def main() -> int:
         now = time.monotonic()
         gap = now - last_reply_ts if last_reply_ts else 0.0
 
-        # 1. 回复时机决策
+        # 1. 回复时机决策（基于最新消息之前的历史）
         decision = decider.decide(
             recent=recent[-8:],
             latest=line,
@@ -81,16 +164,24 @@ def main() -> int:
         )
         mode = decision["decision"]
 
+        # 用户消息统一先入决策上下文与沙箱会话日志，保证历史完整
+        recent = _push(recent, {"role": "user", "content": line})
+        append_session_log(user, "user", line)
+
         # 2. 按决策处理
         if mode == "reply_now":
             # 把缓存的多句 + 当前句合并，一次发给 ohmo（多句一答）
             merged = "\n".join([*pending, line]) if pending else line
+            ok, reply = run_ohmo(merged, cont=session_started, user=user)
+            if not ok:
+                print(f"⚠ {reply}\n", file=sys.stderr)
+                pending.append(line)  # 保留本轮内容，失败后下次合并重发
+                continue
             pending = []
-            reply = run_ohmo(merged, cont=session_started)
             session_started = True
             print(f"AI > {reply}\n")
-            recent.append({"role": "user", "content": line})
-            recent.append({"role": "assistant", "content": reply})
+            recent = _push(recent, {"role": "assistant", "content": reply})
+            append_session_log(user, "assistant", reply)
             last_reply_ts = now
 
         elif mode == "nudge":
@@ -98,14 +189,14 @@ def main() -> int:
             nudge_text = decision.get("nudge_text") or "嗯嗯，我在听。"
             if gap >= NUDGE_MIN_INTERVAL:
                 print(f"AI > {nudge_text}\n")
+                recent = _push(recent, {"role": "assistant", "content": nudge_text})
+                append_session_log(user, "assistant", nudge_text)
                 last_reply_ts = now
             pending.append(line)
-            recent.append({"role": "user", "content": line})
+            print(f"（正在倾听…已缓存 {len(pending)} 条）", file=sys.stderr)
 
         else:  # listening：保持倾听，不回复
             pending.append(line)
-            recent.append({"role": "user", "content": line})
-            # 可选：轻提示（stderr，不打扰对话流）
             print(f"（正在倾听…已缓存 {len(pending)} 条）", file=sys.stderr)
 
     return 0

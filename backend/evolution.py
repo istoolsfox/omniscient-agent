@@ -1,0 +1,239 @@
+"""每用户自主进化：从沙箱会话日志提炼持久记忆（memory_extract）。
+
+设计：
+- 每个用户的会话日志位于 <沙箱>/sessions/chat.jsonl；
+- 进化循环读取"水位线"（sessions/.watermark）之后的新消息，交给 OpenHarness
+  memory_extract 提炼记忆，写回该用户的记忆目录；
+- 提炼在子进程内执行，并通过 user_env 注入用户沙箱环境，保证多用户数据隔离，
+  不会互相污染进程级环境变量；
+- 同一用户由文件锁串行化，避免与对话写操作并发冲突。
+
+用法：
+    python backend/evolution.py --user alice --cycle      # 跑一次该用户进化
+    python backend/evolution.py --daemon --interval 3600  # 后台守护（缺省 1 小时）
+    python backend/evolution.py --once                    # 所有用户各跑一次后退出
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+_BACKEND_DIR = str(Path(__file__).resolve().parent)
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
+
+from config import getenv, ohmo_bin, ohmo_python, require_env  # noqa: E402
+from users import User, list_users, read_session_log, user_env, user_lock  # noqa: E402
+
+WATERMARK_FILE = "sessions/.watermark"
+PENDING_FILE = "sessions/.pending_messages.json"
+MAX_MESSAGES_PER_CYCLE = 20
+
+
+def _watermark(user: User) -> int:
+    path = user.home / WATERMARK_FILE
+    if not path.exists():
+        return 0
+    try:
+        return int(path.read_text(encoding="utf-8").strip() or "0")
+    except (OSError, ValueError):
+        return 0
+
+
+def _set_watermark(user: User, value: int) -> None:
+    (user.home / WATERMARK_FILE).write_text(str(value), encoding="utf-8")
+
+
+def extract_memories(user: User, messages: list[str]) -> dict[str, Any]:
+    """在用户沙箱子进程中执行 memory_extract，返回 {count, skipped, reason}。"""
+    pending = user.home / PENDING_FILE
+    pending.write_text(json.dumps(messages, ensure_ascii=False), encoding="utf-8")
+    cmd = [
+        ohmo_python(),
+        str(Path(__file__).resolve()),
+        "--user", user.user_id,
+        "--extract-from", str(pending),
+    ]
+    try:
+        r = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            cwd=str(user.home),
+            env=user_env(user),
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "count": 0, "skipped": False, "reason": "memory_extract 子进程超时（300 秒）"}
+    except OSError as exc:
+        return {"ok": False, "count": 0, "skipped": False, "reason": f"无法启动子进程: {exc}"}
+    if r.returncode != 0:
+        detail = (r.stderr or r.stdout or "").strip()
+        return {"ok": False, "count": 0, "skipped": False, "reason": f"memory_extract 失败（exit {r.returncode}）：{detail[-300:]}"}
+    try:
+        result = json.loads(r.stdout.strip().splitlines()[-1])
+        return {
+            "ok": bool(result.get("ok", True)),
+            "count": int(result.get("count", 0)),
+            "skipped": bool(result.get("skipped", False)),
+            "reason": str(result.get("reason") or ""),
+        }
+    except (json.JSONDecodeError, IndexError, ValueError) as exc:
+        return {"ok": False, "count": 0, "skipped": False, "reason": f"解析提炼结果失败: {exc}"}
+
+
+def run_evolution_cycle(user: User) -> dict[str, Any]:
+    """对单个用户跑一次进化循环。"""
+    with user_lock(user):
+        rows = read_session_log(user)
+        watermark = _watermark(user)
+        new_rows = rows[watermark:]
+        if not new_rows:
+            return {"user": user.user_id, "status": "no_new_sessions", "count": 0, "reason": ""}
+        messages = [r["content"] for r in new_rows if r.get("role") == "user"][-MAX_MESSAGES_PER_CYCLE:]
+        if not messages:
+            _set_watermark(user, len(rows))
+            return {"user": user.user_id, "status": "skipped_no_user_msgs", "count": 0, "reason": ""}
+
+    result = extract_memories(user, messages)
+    with user_lock(user):
+        if not result.get("ok", False):
+            # 提炼失败不推进水位线，下个周期重试
+            return {"user": user.user_id, "status": "failed", **result}
+        _set_watermark(user, len(rows))
+    return {"user": user.user_id, "status": "ok", **result}
+
+
+def run_daemon(interval_seconds: float) -> None:
+    print(f"[evolution] 守护启动，间隔 {int(interval_seconds)} 秒（Ctrl+C 退出）")
+    while True:
+        for user in list_users():
+            try:
+                summary = run_evolution_cycle(user)
+                if summary.get("status") != "no_new_sessions":
+                    print(f"[evolution] {summary}", flush=True)
+            except Exception as exc:  # 单个用户失败不影响守护
+                print(f"[evolution] 用户 {user.user_id} 进化异常: {exc}", file=sys.stderr, flush=True)
+        try:
+            time.sleep(interval_seconds)
+        except KeyboardInterrupt:
+            print("\n[evolution] 守护退出")
+            break
+
+
+def _worker_extract(user_id: str, messages_file: str) -> int:
+    """子进程模式：在已隔离的环境里执行提炼并打印 JSON 结果。"""
+    from users import get_user
+
+    user = get_user(user_id)
+    messages = json.loads(Path(messages_file).read_text(encoding="utf-8"))
+
+    try:
+        from config import ensure_openharness_importable
+
+        ensure_openharness_importable()
+        from openharness.api.openai_client import OpenAICompatibleClient
+        from openharness.engine.messages import ConversationMessage
+        from openharness.services.memory_extract import extract_memories_from_turn
+        # ohmo 工作区记忆工具（memory_dir = <workspace>/.ohmo/memory）
+        _openharness_root = str(Path(ohmo_bin()).resolve().parent.parent.parent)
+        if _openharness_root not in sys.path:
+            sys.path.insert(0, _openharness_root)
+        from ohmo.memory import add_memory_entry
+    except Exception as exc:
+        print(json.dumps({"ok": False, "count": 0, "skipped": False, "reason": f"OpenHarness 不可用: {exc}"}))
+        return 1
+
+    import asyncio
+
+    key = require_env("DEEPSEEK_API_KEY", hint="参考 backend/.env.example")
+    base_url = getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")
+    model = getenv("CHAT_MODEL", "deepseek-v4-flash")
+
+    async def _extract() -> dict[str, Any]:
+        client = OpenAICompatibleClient(api_key=key, base_url=base_url)
+        try:
+            msgs = [ConversationMessage.from_user_text(m) for m in messages]
+            result = await extract_memories_from_turn(
+                cwd=str(user.home / ".ohmo"),
+                api_client=client,
+                model=model,
+                messages=msgs,
+                max_records=3,
+            )
+            records = getattr(result, "records", ())
+            synced = 0
+            sync_errors: list[str] = []
+            for rec in records:
+                try:
+                    add_memory_entry(
+                        workspace=str(user.home / ".ohmo"),
+                        title=rec.title,
+                        content=rec.body,
+                    )
+                    synced += 1
+                except Exception as exc:  # 单条失败不阻断整体
+                    sync_errors.append(f"{rec.title}: {exc}")
+            return {
+                "ok": True,
+                "count": len(records),
+                "synced": synced,
+                "sync_errors": sync_errors[:5],
+                "skipped": bool(getattr(result, "skipped", False)),
+                "reason": str(getattr(result, "reason", "") or ""),
+            }
+        finally:
+            await client.close()
+
+    print(json.dumps(asyncio.run(_extract()), ensure_ascii=False))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="每用户自主进化")
+    parser.add_argument("--user", help="目标用户 ID")
+    parser.add_argument("--cycle", action="store_true", help="对 --user 跑一次进化循环")
+    parser.add_argument("--extract-from", metavar="FILE", help="子进程模式：从文件读取消息并提炼")
+    parser.add_argument("--daemon", action="store_true", help="后台守护，遍历所有用户")
+    parser.add_argument("--once", action="store_true", help="所有用户各跑一次后退出")
+    parser.add_argument("--interval", type=float, default=3600.0, help="守护间隔秒数（缺省 3600）")
+    args = parser.parse_args(argv)
+
+    if args.extract_from:
+        return _worker_extract(args.user, args.extract_from)
+
+    if args.daemon:
+        run_daemon(args.interval)
+        return 0
+
+    if args.cycle:
+        if not args.user:
+            print("--cycle 需要 --user", file=sys.stderr)
+            return 2
+        from users import get_user
+
+        user = get_user(args.user)
+        print(json.dumps(run_evolution_cycle(user), ensure_ascii=False))
+        return 0
+
+    if args.once:
+        for user in list_users():
+            try:
+                print(json.dumps(run_evolution_cycle(user), ensure_ascii=False), flush=True)
+            except Exception as exc:
+                print(f"[evolution] 用户 {user.user_id} 进化异常: {exc}", file=sys.stderr)
+        return 0
+
+    parser.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
