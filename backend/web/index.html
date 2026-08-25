@@ -396,6 +396,47 @@ textarea::placeholder { color: var(--text-3); }
 .g-turn.win { color: var(--ok); font-weight: 600; }
 .g-turn.lose { color: var(--danger); font-weight: 600; }
 
+/* ---------- 行为分析面板 ---------- */
+.ana { max-width: 560px; margin: 0 auto; }
+.ana h3 { font-size: 13px; color: var(--text-3); font-weight: 600; margin: 18px 0 9px; letter-spacing: .02em; }
+.ana h3:first-child { margin-top: 4px; }
+.ana-total { font-size: 13px; color: var(--text-2); }
+.ana-tags { display: flex; flex-wrap: wrap; gap: 8px; }
+.ana-tag {
+  padding: 6px 13px; border-radius: 999px; font-size: 12.5px; cursor: help;
+  background: var(--acc-soft); border: 1px solid rgba(120, 116, 250, .35); color: var(--text);
+}
+.ana-empty { font-size: 13px; color: var(--text-3); padding: 8px 0; }
+.ana-ach { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
+.ana-badge {
+  padding: 10px 8px; border-radius: var(--r-md); text-align: center;
+  background: var(--panel-in); border: 1px solid var(--line);
+  transition: all .2s var(--ease-out);
+}
+.ana-badge .ab-name { font-size: 12.5px; font-weight: 650; color: var(--text); }
+.ana-badge .ab-desc { font-size: 10.5px; color: var(--text-3); margin-top: 3px; line-height: 1.4; }
+.ana-badge.on {
+  background: linear-gradient(135deg, rgba(46,124,246,.16), rgba(139,92,246,.16));
+  border-color: rgba(120, 116, 250, .5);
+}
+.ana-badge:not(.on) { opacity: .45; filter: grayscale(1); }
+.ana-goals { list-style: none; }
+.ana-goals li {
+  display: flex; align-items: baseline; gap: 9px;
+  padding: 7px 0; font-size: 13.5px; border-bottom: 1px dashed var(--line);
+}
+.ana-goals li:last-child { border-bottom: 0; }
+.ana-goals .ag-game { flex: none; font-size: 11.5px; color: var(--acc-b); font-weight: 600; }
+.ana-tl { }
+.ana-tl .at-row {
+  display: flex; align-items: baseline; gap: 10px; padding: 6px 0;
+  font-size: 13px; border-bottom: 1px dashed var(--line);
+}
+.ana-tl .at-row:last-child { border-bottom: 0; }
+.ana-tl .at-time { flex: none; font-size: 11.5px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.ana-tl .at-game { flex: none; font-size: 11.5px; color: var(--acc-b); font-weight: 600; }
+.ana-tl .at-sum { color: var(--text-2); }
+
 @media (max-width: 640px) {
   header { padding-left: 13px; padding-right: 13px; }
   main { padding-left: 11px; padding-right: 11px; }
@@ -715,6 +756,7 @@ const G_ICON = {
   paper: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M14 2.5H6.5a2 2 0 0 0-2 2v15a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V8z"/><path d="M14 2.5V8h5.5"/></svg>',
   t2048: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="3.5"/></svg>',
   snake: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 17c0-2.2 1.8-4 4-4h8a4 4 0 0 0 0-8H9"/><path d="M7 2.5 4 5l3 2.5"/><circle cx="19.5" cy="16.5" r="1.6" fill="currentColor" stroke="none"/></svg>',
+  analysis: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M21 20H3"/></svg>',
   gomoku: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 4h16v16H4z" opacity=".0"/><circle cx="12" cy="12" r="9"/><circle cx="9" cy="10" r="2.2" fill="currentColor" stroke="none"/><circle cx="14.5" cy="14" r="2.2" stroke="none" opacity=".45" fill="currentColor"/></svg>',
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5.5 8 12l6.5 6.5"/></svg>'
 };
@@ -740,6 +782,7 @@ const GAMES = [
   { id: "snake",  name: "贪吃蛇", sub: "吃食物变长\n手速与贪心",             icon: G_ICON.snake,  init: initSnake },
   { id: "gomoku", name: "五子棋", sub: "15 路棋盘\n和 ohmo 真刀真枪对弈",     icon: G_ICON.gomoku, init: initGomoku },
   { id: "rps",    name: "猜拳",   sub: "5 局 3 胜\nohmo 会学你的套路",        icon: G_ICON.scissors, init: initRps },
+  { id: "analysis", name: "我的分析", sub: "行为轨迹 · 成就 · 目标\nohmo 这样看穿你", icon: G_ICON.analysis, init: initAnalysis },
 ];
 
 $("#gameBtn").addEventListener("click", () => gamePanel ? closeGame() : openGameHub());
@@ -1274,6 +1317,45 @@ function initGomoku(body) {
   window.addEventListener("resize", setupCanvas);
   newGame();
   gameCleanup = () => { clearTimeout(aiTimer); keyHandler = null; window.removeEventListener("resize", setupCanvas); };
+}
+
+/* ---------- 行为分析面板 ---------- */
+async function initAnalysis(body) {
+  body.innerHTML = `<div class="g-turn">正在翻你的对局记录…</div>`;
+  let d;
+  try {
+    d = await api(`/v1/games/${USER.user_id}/analysis`);
+  } catch (e) {
+    body.innerHTML = `<div class="g-turn">分析加载失败：${esc(String(e.message || e))}</div>`;
+    return;
+  }
+  const fmtTs = (ts) => {
+    try { const t = new Date(ts); return `${t.getMonth() + 1}/${t.getDate()} ${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`; }
+    catch { return ts; }
+  };
+  body.innerHTML = `
+    <div class="ana">
+      <div class="ana-total">累计 ${d.total_plays} 局 · 数据都在本地沙箱里，只有 ohmo 看得见</div>
+      <h3>ohmo 这样看穿你</h3>
+      ${d.profile.length
+        ? `<div class="ana-tags">${d.profile.map(t =>
+            `<span class="ana-tag" title="${esc(t.evidence)}">${esc(t.tag)}</span>`).join("")}</div>`
+        : `<div class="ana-empty">还看不出明显的风格，多玩几局它就能说个一二三了。</div>`}
+      <h3>成就墙（${d.achievements.filter(a => a.unlocked).length}/${d.achievements.length}）</h3>
+      <div class="ana-ach">${d.achievements.map(a => `
+        <div class="ana-badge ${a.unlocked ? "on" : ""}" title="${esc(a.desc)}">
+          <div class="ab-name">${esc(a.name)}</div><div class="ab-desc">${esc(a.desc)}</div>
+        </div>`).join("")}</div>
+      <h3>当前目标</h3>
+      <ul class="ana-goals">${d.goals.map(g => `
+        <li><span class="ag-game">${esc(({ g2048: "2048", snake: "贪吃蛇", gomoku: "五子棋", rps: "猜拳" })[g.game] || g.game)}</span>
+            <span>${esc(g.goal)}</span></li>`).join("")}</ul>
+      <h3>最近对局</h3>
+      <div class="ana-tl">${d.timeline.length ? d.timeline.map(t => `
+        <div class="at-row"><span class="at-time">${esc(fmtTs(t.ts))}</span>
+          <span class="at-game">${esc(t.label)}</span><span class="at-sum">${esc(t.summary)}</span></div>`).join("")
+        : `<div class="ana-empty">还没有完整对局。</div>`}</div>
+    </div>`;
 }
 
 /* ---------- 猜拳（保留 · 打开自动开局，根治 409） ---------- */

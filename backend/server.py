@@ -357,6 +357,19 @@ def build_app() -> FastAPI:
         ).start()
         return {"ok": True, "queued": True}
 
+    @app.get("/v1/games/{user_id}/analysis")
+    def game_analysis(user_id: str, _: None = Depends(_auth)) -> dict[str, Any]:
+        """游戏行为分析：轨迹统计/画像标签/成就墙/目标推断/最近对局。"""
+        try:
+            user = get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        from games.analysis import analyze_user
+
+        return analyze_user(user.home)
+
     web_index = Path(__file__).resolve().parent / "web" / "index.html"
 
     @app.get("/", include_in_schema=False)
