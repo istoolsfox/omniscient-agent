@@ -792,6 +792,19 @@ function onSwipe(el, cb) {
   }, { passive: true });
 }
 
+/* 对局中插嘴：模板池随机抽一句（零延迟零成本），终局洞察仍走 LLM */
+const QUIPS = {
+  gomoku_block: ["挡你一手，别怪我 😏", "这手我等很久了", "想连五？先过我这关", "嘿嘿，看穿你了"],
+  gomoku_attack: ["我要连起来了，注意", "这步你品品", "别光看我，你自己也要防啊"],
+  gomoku_win: ["承让承让 🎉", "下次换你让我三步？", "棋差一着，再来？"],
+  g2048_milestone: ["哦豁，大块头出来了", "有点意思，继续继续", "这波合并漂亮", "稳住，我们能赢"],
+  snake_speed: ["越来越快了，稳住", "手速跟上了吗", "我加速咯～", "贪吃有代价的"]
+};
+function quip(kind) {
+  const pool = QUIPS[kind];
+  return pool ? pool[Math.floor(Math.random() * pool.length)] : "";
+}
+
 /* ---------- 2048 ---------- */
 function initG2048(body) {
   body.innerHTML = `
@@ -802,10 +815,11 @@ function initG2048(body) {
       <div class="g2048-grid" id="tGrid"></div>
     </div>
     <div class="g-actions"><button id="tNew">新游戏</button></div>
-    <div class="g-turn">方向键 / WASD / 滑动屏幕</div>`;
+    <div class="g-turn" id="tHint">方向键 / WASD / 滑动屏幕</div>`;
 
   const N = 4, WIN = 2048;
   let grid, score, moves, won, over, startTs, tileId = 0;
+  const shownMile = new Set();
   let best = +(localStorage.getItem("omni_2048_best") || 0);
   const gridEl = body.querySelector("#tGrid");
   for (let i = 0; i < N * N; i++) { const c = document.createElement("div"); c.className = "g2048-cell"; gridEl.appendChild(c); }
@@ -901,6 +915,18 @@ function initG2048(body) {
     if (!moved) return;
     moves++; addRandom(); refreshHud();
     glog("g2048", "move", { dir, gained, score });
+    // 里程碑插嘴
+    const mt = maxTile();
+    for (const m of [128, 256, 512, 1024, 2048]) {
+      if (mt >= m && !shownMile.has(m)) {
+        shownMile.add(m);
+        const hint = body.querySelector("#tHint");
+        hint.textContent = "ohmo：" + quip("g2048_milestone");
+        clearTimeout(hint._t);
+        hint._t = setTimeout(() => hint.textContent = "方向键 / WASD / 滑动屏幕", 2600);
+        break;
+      }
+    }
     if (!canMove()) setTimeout(() => endGame(false), 250);
   }
 
@@ -922,7 +948,7 @@ function initSnake(body) {
       <span>分数<b id="sScore">0</b></span><span>长度<b id="sLen">3</b></span><span>速度<b id="sSpd">1</b></span>
     </div></div>
     <div class="canvas-game" id="sWrap"><canvas id="sCv"></canvas></div>
-    <div class="g-turn">方向键 / WASD / 滑动 · 空格暂停</div>`;
+    <div class="g-turn" id="sHint">方向键 / WASD / 滑动 · 空格暂停</div>`;
 
   const N = 21;
   const cv = body.querySelector("#sCv"), ctx = cv.getContext("2d");
@@ -983,7 +1009,13 @@ function initSnake(body) {
     snake.unshift(h);
     if (h.x === food.x && h.y === food.y) {
       score++; lenMax = Math.max(lenMax, snake.length);
-      if (score % 3 === 0 && speed > 70) { speed -= 8; level++; setTimer(); }
+      if (score % 3 === 0 && speed > 70) {
+        speed -= 8; level++; setTimer();
+        const hint = body.querySelector("#sHint");
+        hint.textContent = "ohmo：" + quip("snake_speed");
+        clearTimeout(hint._t);
+        hint._t = setTimeout(() => hint.textContent = "方向键 / WASD / 滑动 · 空格暂停", 2400);
+      }
       food = newFood();
       hud(); glog("snake", "event", { eat: score, len: snake.length });
     } else snake.pop();
@@ -1155,13 +1187,17 @@ function initGomoku(body) {
       if (s + jitter > bestScore) { bestScore = s + jitter; best = idx; }
     }
     const x = best % N, y = Math.floor(best / N);
+    // 插嘴判定（落子前算：防守分量大=挡了你，进攻分量大=我在成势）
+    const def = pointScore(x, y, USER_S), atk = pointScore(x, y, AI_S);
     board[y * N + x] = AI_S; history.push({ side: "ai", x, y });
     glog("gomoku", "move", { side: "ai", x, y });
     draw(); hud();
     if (checkWin(x, y)) return endGame("ai");
     if (history.length >= N * N) return endGame("draw");
     userTurn = true; thinkStart = Date.now();
-    turnMsg("轮到你了 · 你执黑");
+    if (def >= 5e4 && Math.random() < 0.8) turnMsg(quip("gomoku_block") + " —— 轮到你了");
+    else if (atk >= 1e6 && Math.random() < 0.6) turnMsg(quip("gomoku_attack"));
+    else turnMsg("轮到你了 · 你执黑");
   }
   function place(x, y) {
     if (over || !userTurn || board[y * N + x]) return;
