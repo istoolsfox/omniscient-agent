@@ -88,6 +88,17 @@ python backend/chat/ohmo_chat.py
 ## 🖥️ Web 聊天界面
 
 ```bash
+# 一键启动（macOS / Linux / WSL）：自动选 Python → 装依赖 → 开浏览器
+./start.sh              # 默认 8000 端口，同时启动主动性关怀守护
+./start.sh 9000         # 指定端口
+NO_PROACTIVE=1 ./start.sh   # 只起 Web 服务
+
+# Windows：双击 start.bat（或命令行 start.bat [端口]）
+```
+
+手动方式：
+
+```bash
 pip install -r backend/requirements.txt   # fastapi + uvicorn
 python backend/server.py --port 8000      # 或 uvicorn backend.server:app --factory
 # 浏览器打开 http://127.0.0.1:8000/
