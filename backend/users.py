@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -192,9 +193,23 @@ def delete_user(user_id: str, *, remove_data: bool = False) -> None:
         if user_id not in reg:
             raise UserNotFoundError(f"用户 {user_id} 不存在")
         home = Path(reg[user_id]["home"]).expanduser()
+        # 防御性校验：注册表里的 home 若被篡改指向沙箱外，拒绝递归删除，
+        # 只允许删除 OMNISCIENT_ROOT/users/<user_id> 这个标准位置
+        expected = (OMNISCIENT_ROOT / "users" / user_id).resolve()
+        try:
+            home_ok = home.resolve() == expected
+        except OSError:
+            home_ok = False
         del reg[user_id]
         _write_registry_unlocked(reg)
     if remove_data and home.exists():
+        if not home_ok:
+            print(
+                f"[安全] 用户 {user_id} 的 home 路径 {home} 不在预期沙箱内，"
+                "跳过数据删除（注册表记录可能被篡改）",
+                file=sys.stderr,
+            )
+            return
         for child in sorted(home.iterdir(), key=lambda p: len(str(p)), reverse=True):
             if child.is_dir() and not child.is_symlink():
                 child.rmdir() if not any(child.iterdir()) else _remove_tree(child)

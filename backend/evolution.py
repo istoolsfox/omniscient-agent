@@ -107,7 +107,10 @@ def run_evolution_cycle(user: User) -> dict[str, Any]:
         if not result.get("ok", False):
             # 提炼失败不推进水位线，下个周期重试
             return {"user": user.user_id, "status": "failed", **result}
-        _set_watermark(user, len(rows))
+        # 水位线单调递增：提炼期间可能有新消息追加，快照 len(rows) 已过期，
+        # 在锁内重读当前行数并取较大者，避免回退导致重复提炼
+        current_rows = len(read_session_log(user))
+        _set_watermark(user, max(_watermark(user), current_rows))
     return {"user": user.user_id, "status": "ok", **result}
 
 

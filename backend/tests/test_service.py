@@ -55,17 +55,47 @@ class MultiUserServiceTestCase(unittest.TestCase):
         self.assertNotEqual(str(alice.home), str(bob.home))
 
     def test_evolution_failure_keeps_watermark(self) -> None:
-        from evolution import run_evolution_cycle
+        import evolution
 
         alice = users.create_user("alice2")
         users.append_session_log(alice, "user", "我平时喜欢爬山")
         users.append_session_log(alice, "assistant", "记住了")
-        # 本机没有 OpenHarness，子进程会返回 ok=False → 水位线不应推进
-        summary = run_evolution_cycle(alice)
+        # 强制提炼失败（不依赖本机是否装了 OpenHarness），水位线不应推进
+        original = evolution.extract_memories
+        evolution.extract_memories = lambda u, m: {
+            "ok": False, "count": 0, "skipped": False, "reason": "forced failure",
+        }
+        try:
+            summary = evolution.run_evolution_cycle(alice)
+        finally:
+            evolution.extract_memories = original
         self.assertEqual(summary["status"], "failed", summary)
         from evolution import _watermark
 
         self.assertEqual(_watermark(alice), 0)
+
+    def test_evolution_success_advances_watermark_monotonically(self) -> None:
+        """成功后水位线只前进不回退（提炼期间新消息追加时不重复提炼旧窗口）。"""
+        import evolution
+
+        alice = users.create_user("alice3")
+        users.append_session_log(alice, "user", "第一条")
+        # 提炼"期间"又来了一条新消息 → 第二次加锁时行数比快照多
+        original_extract = evolution.extract_memories
+        original_watermark = evolution._watermark
+
+        def fake_extract(u, m):
+            users.append_session_log(u, "user", "提炼期间新来的")
+            return {"ok": True, "count": 1, "skipped": False, "reason": ""}
+
+        evolution.extract_memories = fake_extract
+        try:
+            summary = evolution.run_evolution_cycle(alice)
+        finally:
+            evolution.extract_memories = original_extract
+            evolution._watermark = original_watermark
+        self.assertEqual(summary["status"], "ok", summary)
+        self.assertEqual(evolution._watermark(alice), 2)  # 快照 1 + 提炼期间新增 1
 
 
 if __name__ == "__main__":

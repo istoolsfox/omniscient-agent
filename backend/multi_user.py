@@ -41,7 +41,7 @@ class MultiUserChatService:
         self._locks: dict[str, threading.RLock] = {}
         self._registry_lock = threading.Lock()
 
-    def _session(self, user_id: str) -> ChatSession:
+    def _session(self, user_id: str) -> tuple[ChatSession, threading.RLock]:
         with self._registry_lock:
             if user_id not in self._sessions:
                 self._sessions[user_id] = ChatSession()
