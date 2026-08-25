@@ -1,0 +1,783 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
+<title>ohmo · 个人全知Agent</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%232e7cf6'/%3E%3Cstop offset='1' stop-color='%238b5cf6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Ccircle cx='16' cy='16' r='14' fill='url(%23g)'/%3E%3Ccircle cx='11.5' cy='13.5' r='2.2' fill='white'/%3E%3Ccircle cx='20.5' cy='13.5' r='2.2' fill='white'/%3E%3Cpath d='M10.5 20q5.5 4 11 0' stroke='white' stroke-width='2.2' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+/* ===================== tokens ===================== */
+:root {
+  --bg: #0d0f13;
+  --bg-wash-a: rgba(102, 82, 242, .10);
+  --bg-wash-b: rgba(46, 124, 246, .06);
+  --panel: rgba(21, 25, 32, .74);
+  --panel-solid: #161a21;
+  --panel-in: rgba(255, 255, 255, .045);
+  --line: rgba(255, 255, 255, .075);
+  --text: #e9edf4;
+  --text-2: #9aa6b5;
+  --text-3: #6b7684;
+  --acc-a: #2e7cf6;
+  --acc-b: #8b5cf6;
+  --acc-soft: rgba(122, 118, 248, .16);
+  --danger: #f47174;
+  --ok: #43c78d;
+  --shadow-float: 0 18px 50px -18px rgba(0, 0, 0, .55), 0 4px 14px -6px rgba(0, 0, 0, .35);
+  --r-lg: 16px;
+  --r-md: 13px;
+  --ease-out: cubic-bezier(.16, 1, .3, 1);
+}
+html[data-theme="light"] {
+  --bg: #f2f4f8;
+  --bg-wash-a: rgba(139, 92, 246, .08);
+  --bg-wash-b: rgba(46, 124, 246, .07);
+  --panel: rgba(255, 255, 255, .8);
+  --panel-solid: #ffffff;
+  --panel-in: rgba(13, 20, 31, .04);
+  --line: rgba(15, 23, 32, .09);
+  --text: #1a212b;
+  --text-2: #55606e;
+  --text-3: #8a94a2;
+  --acc-soft: rgba(99, 112, 246, .12);
+  --shadow-float: 0 18px 44px -20px rgba(23, 30, 48, .28), 0 4px 12px -6px rgba(23, 30, 48, .12);
+}
+
+/* ===================== base ===================== */
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  background:
+    radial-gradient(1100px 520px at 78% -12%, var(--bg-wash-a), transparent 62%),
+    radial-gradient(900px 480px at 12% 108%, var(--bg-wash-b), transparent 60%),
+    var(--bg);
+  color: var(--text);
+  font: 15px/1.68 system-ui, -apple-system, "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", sans-serif;
+  overflow: hidden;
+  transition: background .45s ease, color .3s ease;
+}
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--acc-b); outline-offset: 2px; border-radius: 6px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001s !important; transition-duration: .001s !important; }
+}
+
+/* ===================== layout ===================== */
+.app { height: 100dvh; display: flex; flex-direction: column; }
+
+/* ---------- header ---------- */
+header {
+  position: relative; z-index: 5;
+  display: flex; align-items: center; gap: 12px;
+  padding: calc(env(safe-area-inset-top) + 12px) 18px 12px;
+}
+.id-card {
+  display: flex; align-items: center; gap: 12px; min-width: 0;
+}
+.avatar {
+  position: relative; width: 40px; height: 40px; flex: none;
+  border-radius: 50%; padding: 2px;
+  background: linear-gradient(135deg, var(--acc-a), var(--acc-b));
+  box-shadow: 0 6px 18px -6px rgba(101, 96, 250, .55);
+}
+.avatar svg { display: block; width: 100%; height: 100%; border-radius: 50%; background: var(--panel-solid); }
+.avatar::after {
+  content: ""; position: absolute; inset: -5px; border-radius: 50%;
+  border: 1.5px solid rgba(120, 116, 250, .5); opacity: 0;
+  animation: breathe 3.6s var(--ease-out) infinite;
+}
+.avatar.thinking::after { opacity: 1; animation-duration: 1.6s; }
+.avatar.listening::after {
+  opacity: 1; border-color: rgba(67, 199, 141, .45); animation-duration: 4.6s;
+}
+@keyframes breathe {
+  0%, 100% { transform: scale(.92); opacity: .15; }
+  50% { transform: scale(1.06); opacity: .85; }
+}
+.who { min-width: 0; }
+.who .name { font-weight: 650; letter-spacing: -.01em; display: flex; align-items: center; gap: 8px; }
+.who .status { font-size: 13px; color: var(--text-2); display: flex; align-items: center; gap: 6px; }
+.status .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: none; }
+.status.busy .dot { background: var(--acc-b); animation: blink 1.1s ease infinite; }
+.status.listen .dot { background: var(--ok); }
+@keyframes blink { 50% { opacity: .35; } }
+
+.spacer { flex: 1; }
+.icon-btn {
+  width: 38px; height: 38px; border-radius: 12px;
+  display: grid; place-items: center; color: var(--text-2);
+  border: 1px solid transparent; transition: all .2s var(--ease-out);
+}
+.icon-btn:hover { background: var(--panel-in); color: var(--text); border-color: var(--line); }
+.icon-btn svg { width: 19px; height: 19px; }
+html[data-theme="dark"] .icon-sun { display: block; } html[data-theme="dark"] .icon-moon { display: none; }
+html[data-theme="light"] .icon-sun { display: none; } html[data-theme="light"] .icon-moon { display: block; }
+
+/* ---------- messages ---------- */
+main {
+  flex: 1; overflow-y: auto; overscroll-behavior: contain;
+  padding: 6px 18px 10px;
+  scrollbar-width: thin; scrollbar-color: var(--line) transparent;
+}
+.stream { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; padding: 8px 0 18px; }
+
+.row { display: flex; gap: 10px; align-items: flex-start; animation: rise .38s var(--ease-out) both; }
+.row.me { justify-content: flex-end; align-items: flex-end; }
+.row.ai .msg-avatar { margin-top: 3px; }
+@keyframes rise { from { opacity: 0; transform: translateY(9px); } }
+
+.bubble {
+  max-width: min(78%, 560px);
+  padding: 11px 15px 12px;
+  border-radius: var(--r-lg);
+  white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere;
+  box-shadow: 0 2px 10px -4px rgba(0, 0, 0, .25);
+  position: relative;
+}
+.row.ai .bubble {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+  border-bottom-left-radius: 6px;
+}
+.row.me .bubble {
+  color: #fff;
+  background: linear-gradient(135deg, var(--acc-a), var(--acc-b));
+  border-bottom-right-radius: 6px;
+}
+.bubble.error { background: rgba(244, 113, 116, .1); border: 1px solid rgba(244, 113, 116, .35); color: var(--danger); }
+.bubble code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: .88em; padding: 1.5px 6px; border-radius: 6px;
+  background: var(--panel-in); border: 1px solid var(--line);
+}
+.bubble .li { display: block; padding-left: .2em; }
+.retry-btn {
+  margin-top: 8px; padding: 5px 13px; font-size: 13px; border-radius: 9px;
+  color: var(--danger); border: 1px solid rgba(244, 113, 116, .4);
+  display: inline-flex; align-items: center; gap: 6px;
+  transition: all .2s var(--ease-out);
+}
+.retry-btn:hover { background: rgba(244, 113, 116, .12); }
+.retry-btn svg { width: 13px; height: 13px; }
+
+/* AI 头像（仅消息左侧） */
+.msg-avatar {
+  width: 28px; height: 28px; flex: none; border-radius: 50%;
+  background: linear-gradient(135deg, var(--acc-a), var(--acc-b));
+  display: grid; place-items: center; margin-bottom: 2px;
+}
+.msg-avatar svg { width: 17px; height: 17px; }
+
+/* 时间分隔 */
+.time-div { text-align: center; font-size: 12px; color: var(--text-3); padding: 4px 0 2px; animation: rise .38s var(--ease-out) both; }
+
+/* 倾听中状态条 */
+.listening-chip {
+  align-self: flex-start;
+  display: inline-flex; align-items: center; gap: 9px;
+  padding: 8px 15px; border-radius: 999px;
+  font-size: 13px; color: var(--ok);
+  background: rgba(67, 199, 141, .08);
+  border: 1px solid rgba(67, 199, 141, .28);
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  animation: rise .38s var(--ease-out) both;
+}
+.listening-chip .ear {
+  width: 8px; height: 8px; border-radius: 50%; background: var(--ok);
+  animation: blink 1.4s ease infinite;
+}
+.listening-chip b { font-weight: 600; }
+
+/* 打字指示 */
+.typing { display: inline-flex; align-items: center; gap: 5px; padding: 4px 2px; }
+.typing i {
+  width: 7px; height: 7px; border-radius: 50%; background: var(--text-2);
+  animation: wave 1.15s ease infinite;
+}
+.typing i:nth-child(2) { animation-delay: .14s; } .typing i:nth-child(3) { animation-delay: .28s; }
+@keyframes wave { 35% { transform: translateY(-4.5px); opacity: .5; } }
+.typing .eta { margin-left: 7px; font-size: 12px; color: var(--text-3); }
+
+/* 主动性关怀消息 */
+.row.proactive .bubble { border-bottom-left-radius: var(--r-lg); }
+.proactive-tag {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12px; color: var(--acc-b); margin: 0 0 5px 2px; font-weight: 600;
+  letter-spacing: .02em;
+  animation: fadeGlow 1.6s ease both;
+}
+@keyframes fadeGlow { from { opacity: 0; } 40% { opacity: .5; } }
+.proactive-tag svg { width: 12px; height: 12px; }
+
+/* 空状态 */
+.empty { max-width: 760px; margin: 0 auto; padding: clamp(24px, 8vh, 72px) 6px 0; animation: rise .5s var(--ease-out) both; }
+.empty .halo {
+  width: 64px; height: 64px; border-radius: 50%; padding: 2.5px; margin-bottom: 18px;
+  background: conic-gradient(from 210deg, var(--acc-a), var(--acc-b), var(--acc-a));
+  box-shadow: 0 14px 42px -12px rgba(104, 98, 250, .5);
+}
+.empty h1 { font-size: 21px; font-weight: 700; letter-spacing: -.02em; margin-bottom: 7px; }
+.empty p { color: var(--text-2); max-width: 34em; }
+.chips { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 22px; }
+.chip {
+  padding: 9px 16px; border-radius: 999px; font-size: 13px; color: var(--text-2);
+  border: 1px solid var(--line); background: var(--panel);
+  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  transition: all .22s var(--ease-out);
+}
+.chip:hover { color: var(--text); border-color: rgba(120, 116, 250, .5); transform: translateY(-1.5px); }
+
+/* ---------- composer ---------- */
+footer { padding: 10px 18px calc(env(safe-area-inset-bottom) + 14px); }
+.composer-wrap { max-width: 760px; margin: 0 auto; }
+.composer {
+  display: flex; align-items: flex-end; gap: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  padding: 9px 9px 9px 17px;
+  backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px);
+  box-shadow: var(--shadow-float);
+  transition: border-color .25s ease;
+}
+.composer:focus-within { border-color: rgba(122, 118, 250, .55); }
+textarea {
+  flex: 1; resize: none; border: 0; outline: none; background: transparent;
+  color: var(--text); font: inherit; line-height: 1.55;
+  max-height: 132px; padding: 7px 0;
+}
+textarea::placeholder { color: var(--text-3); }
+.send {
+  width: 40px; height: 40px; border-radius: 50%; flex: none;
+  display: grid; place-items: center; color: #fff;
+  background: linear-gradient(135deg, var(--acc-a), var(--acc-b));
+  box-shadow: 0 8px 20px -7px rgba(104, 98, 250, .65);
+  transition: transform .2s var(--ease-out), opacity .2s ease, filter .2s ease;
+}
+.send svg { width: 18px; height: 18px; margin-left: 1.5px; }
+.send:hover:not(:disabled) { transform: scale(1.07); }
+.send:disabled { opacity: .38; cursor: not-allowed; filter: saturate(.4); }
+.hint { text-align: center; font-size: 12px; color: var(--text-3); margin-top: 8px; user-select: none; }
+
+.err-bar {
+  max-width: 760px; margin: 0 auto 8px; padding: 9px 15px; border-radius: 12px;
+  font-size: 13px; color: var(--danger);
+  background: rgba(244, 113, 116, .09); border: 1px solid rgba(244, 113, 116, .3);
+  display: none;
+}
+.err-bar.show { display: block; animation: rise .3s var(--ease-out) both; }
+
+/* ---------- 游戏面板 ---------- */
+.game-card {
+  max-width: 760px; margin: 0 auto; width: 100%;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+  box-shadow: var(--shadow-float);
+  padding: 16px 18px 18px;
+  animation: rise .4s var(--ease-out) both;
+}
+.g-head { display: flex; align-items: baseline; gap: 10px; }
+.g-title { font-weight: 700; font-size: 15.5px; letter-spacing: -.01em; }
+.g-sub { font-size: 12px; color: var(--text-3); }
+.g-close { margin-left: auto; color: var(--text-3); width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; }
+.g-close:hover { background: var(--panel-in); color: var(--text); }
+.g-score { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 14px; margin: 16px 0 4px; }
+.g-side { display: flex; flex-direction: column; align-items: center; gap: 1px; }
+.g-side b { font-size: 30px; font-weight: 750; letter-spacing: -.03em; line-height: 1.1; }
+.g-side.you b { background: linear-gradient(135deg, var(--acc-a), var(--acc-b)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.g-side span { font-size: 12px; color: var(--text-3); }
+.g-round { font-size: 12px; color: var(--text-2); text-align: center; min-width: 64px; }
+.g-result { text-align: center; font-size: 14px; color: var(--text-2); min-height: 24px; margin: 8px 0 14px; transition: color .25s ease; }
+.g-result.win { color: var(--ok); font-weight: 600; }
+.g-result.lose { color: var(--danger); font-weight: 600; }
+.g-choices { display: flex; justify-content: center; gap: 14px; }
+.g-btn {
+  width: 76px; padding: 13px 0 10px; border-radius: var(--r-md);
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  color: var(--text-2); font-size: 12.5px;
+  background: var(--panel-in); border: 1px solid var(--line);
+  transition: all .2s var(--ease-out);
+}
+.g-btn svg { width: 26px; height: 26px; }
+.g-btn:hover:not(:disabled) { color: var(--text); border-color: rgba(120, 116, 250, .55); transform: translateY(-2.5px); }
+.g-btn:disabled { opacity: .45; cursor: wait; }
+.g-history { display: flex; justify-content: center; gap: 7px; margin-top: 14px; min-height: 9px; }
+.g-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--panel-in); border: 1px solid var(--line); }
+.g-dot.win { background: var(--ok); border-color: transparent; }
+.g-dot.lose { background: var(--danger); border-color: transparent; }
+.g-dot.draw { background: var(--text-3); border-color: transparent; }
+.g-again {
+  display: none; margin: 14px auto 0; padding: 9px 26px; border-radius: 999px;
+  font-weight: 600; color: #fff; font-size: 14px;
+  background: linear-gradient(135deg, var(--acc-a), var(--acc-b));
+  box-shadow: 0 8px 20px -7px rgba(104, 98, 250, .6);
+  transition: transform .2s var(--ease-out);
+}
+.g-again:hover { transform: scale(1.05); }
+.g-again.show { display: block; }
+
+@media (max-width: 640px) {
+  header { padding-left: 13px; padding-right: 13px; }
+  main { padding-left: 11px; padding-right: 11px; }
+  footer { padding-left: 11px; padding-right: 11px; }
+  .row.ai .bubble { max-width: calc(100% - 38px); }  /* 28px 头像 + 10px 间距 */
+  .row.me .bubble { max-width: 86%; }
+  .empty h1 { font-size: 19px; }
+  .hint { display: none; }
+}
+</style>
+</head>
+<body>
+<!--
+THESIS: 对话即房间——这是 ohmo 的存在空间，不是工具面板；拒绝通用聊天后台的三栏布局。
+OWN-WORLD: 深空中性底 + 蓝紫渐变强调（#2e7cf6→#8b5cf6），玻璃拟态面板，呼吸光环表达"在场"；
+倾听=绿色缓息光环，思考=加速蓝紫脉冲。
+STORY: 用户打开即与 ohmo 相遇；倾诉时看见"正在倾听·已缓存 N 条"；ohmo 主动想起你时有专属降临动画。
+FIRST VIEWPORT: 居中对话流（max 760px），顶部悬浮身份卡（渐变头像+状态点），底部玻璃胶囊输入器，
+右上角主题切换；空状态为头像光晕+一句人话问候+三个真实可点的开场白。
+FORM: LobeChat 一族（用户钦定气质基准），单文件零依赖实现。SEED: brief-pinned（用户指定方向，免掷）。
+FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, and DESIGN.md.
+-->
+<div class="app">
+  <header>
+    <div class="id-card">
+      <div class="avatar" id="avatar">
+        <svg viewBox="0 0 36 36" aria-hidden="true">
+          <defs><linearGradient id="agrad" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#2e7cf6"/><stop offset="1" stop-color="#8b5cf6"/>
+          </linearGradient></defs>
+          <circle cx="18" cy="18" r="15" fill="url(#agrad)" opacity=".92"/>
+          <circle cx="13" cy="15.5" r="2.1" fill="#fff"/>
+          <circle cx="23" cy="15.5" r="2.1" fill="#fff"/>
+          <path d="M12.5 22.5q5.5 4.4 11 0" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <div class="who">
+        <div class="name">ohmo</div>
+        <div class="status" id="status"><span class="dot"></span><span id="statusText">连接中…</span></div>
+      </div>
+    </div>
+    <div class="spacer"></div>
+    <button class="icon-btn" id="gameBtn" aria-label="玩游戏" title="和 ohmo 玩一局">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 12h4M8 10v4M15 13h.01M18 11h.01"/><rect x="2.5" y="7" width="19" height="10" rx="5"/><path d="M12 7v-1.5a1.5 1.5 0 0 1 1.5-1.5h2"/></svg>
+    </button>
+    <button class="icon-btn" id="themeBtn" aria-label="切换深浅主题" title="切换主题">
+      <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4.4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5 5l1.6 1.6M17.4 17.4 19 19M19 5l-1.6 1.6M6.6 17.4 5 19"/></svg>
+      <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13.6A8.2 8.2 0 0 1 10.4 4a8.2 8.2 0 1 0 9.6 9.6Z"/></svg>
+    </button>
+  </header>
+
+  <main id="scroller">
+    <div class="stream" id="stream"></div>
+  </main>
+
+  <footer>
+    <div class="composer-wrap">
+      <div class="err-bar" id="errBar" role="alert"></div>
+      <div class="composer">
+        <textarea id="input" rows="1" placeholder="说点什么…" aria-label="消息输入框"></textarea>
+        <button class="send" id="sendBtn" aria-label="发送" disabled>
+          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M3.4 20.6 21.8 12 3.4 3.4l-.01 6.69L15 12 3.39 13.91z"/></svg>
+        </button>
+      </div>
+      <div class="hint">Enter 发送 · Shift+Enter 换行 · ohmo 有时会先听完再回你</div>
+    </div>
+  </footer>
+</div>
+
+<script>
+"use strict";
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
+  c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+/* 迷你 markdown：先整体转义，再做有限转换（加粗/行内代码/列表符），不引入任何原始 HTML */
+function md(text) {
+  const lines = esc(text).split("\n").map((line) => {
+    let l = line.replace(/`([^`]+)`/g, "<code>$1</code>");
+    l = l.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+    l = l.replace(/^\s*[-*]\s+(.*)$/, "<span class='li'>• $1</span>");
+    return l;
+  });
+  return lines.join("\n");
+}
+
+const TOKEN = localStorage.getItem("omni_token") || "";
+const API_OPTS = { headers: TOKEN ? { "Authorization": "Bearer " + TOKEN } : {} };
+async function api(path, opts = {}) {
+  const r = await fetch(path, { ...API_OPTS, ...opts,
+    headers: { ...API_OPTS.headers, ...(opts.body ? { "Content-Type": "application/json" } : {}) } });
+  if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.detail || r.statusText); }
+  return r.json();
+}
+
+const stream = $("#stream"), input = $("#input"), sendBtn = $("#sendBtn"),
+      statusEl = $("#status"), statusText = $("#statusText"), avatar = $("#avatar"),
+      errBar = $("#errBar"), scroller = $("#scroller");
+let USER = null, pending = false, proactiveOffset = null;
+
+/* ---------- 主题 ---------- */
+(() => {
+  const saved = localStorage.getItem("omni_theme");
+  const dark = saved ? saved === "dark"
+    : matchMedia("(prefers-color-scheme: dark)").matches;
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+})();
+$("#themeBtn").addEventListener("click", () => {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  localStorage.setItem("omni_theme", next);
+});
+
+/* ---------- 滚动 ---------- */
+function nearBottom() { return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 130; }
+function scrollDown(force) { if (force || nearBottom()) scroller.scrollTop = scroller.scrollHeight; }
+
+/* ---------- 渲染 ---------- */
+function timeDiv(ts) {
+  const d = new Date(ts);
+  const div = document.createElement("div");
+  div.className = "time-div";
+  const today = new Date();
+  div.textContent = d.toDateString() === today.toDateString()
+    ? `今天 ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`
+    : `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")} `;
+  stream.appendChild(div);
+}
+let lastTs = 0;
+function addMsg(role, text, ts, cls = "") {
+  if (ts && lastTs && ts - lastTs > 10 * 60 * 1000) timeDiv(ts);
+  if (ts) lastTs = ts;
+  const row = document.createElement("div");
+  row.className = `row ${role} ${cls}`;
+  row.setAttribute("aria-live", "polite");
+  let inner = `<div class="bubble">${md(text)}</div>`;
+  if (role === "ai") inner = `
+    <div class="msg-avatar"><svg viewBox="0 0 36 36" aria-hidden="true">
+      <circle cx="18" cy="18" r="15" fill="#fff" opacity=".95"/>
+      <circle cx="13" cy="15.5" r="2.1" fill="#5b64f0"/><circle cx="23" cy="15.5" r="2.1" fill="#5b64f0"/>
+      <path d="M12.5 22.5q5.5 4.4 11 0" stroke="#5b64f0" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg></div>` + inner;
+  row.innerHTML = inner;
+  if (ts) row.querySelector(".bubble").title = new Date(ts).toLocaleString();
+  stream.appendChild(row);
+  scrollDown(role === "me");
+  return row;
+}
+function removeEl(el) { el && el.remove(); }
+
+let listenChip = null;
+function setListening(count) {
+  if (!count) { removeEl(listenChip); listenChip = null; avatar.classList.remove("listening"); return; }
+  avatar.classList.add("listening");
+  setStatus("listen", `正在倾听 · 已缓存 ${count} 条`);
+  if (!listenChip) {
+    listenChip = document.createElement("div");
+    listenChip.className = "listening-chip";
+    listenChip.innerHTML = `<span class="ear"></span><span>正在倾听<b id="lcN"></b></span>`;
+    stream.appendChild(listenChip);
+  }
+  listenChip.querySelector("#lcN").textContent = count ? ` · 已缓存 ${count} 条` : "";
+  scrollDown();
+}
+
+function setStatus(kind, text) {
+  statusEl.className = "status" + (kind === "busy" ? " busy" : kind === "listen" ? " listen" : "");
+  statusText.textContent = text;
+}
+
+/* ---------- 打字指示 ---------- */
+let typingRow = null, etaTimer = null, etaStart = 0;
+function showTyping() {
+  typingRow = document.createElement("div");
+  typingRow.className = "row ai";
+  typingRow.innerHTML = `<div class="msg-avatar"><svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="15" fill="#fff" opacity=".95"/>
+    <circle cx="13" cy="15.5" r="2.1" fill="#5b64f0"/><circle cx="23" cy="15.5" r="2.1" fill="#5b64f0"/>
+    <path d="M12.5 22.5q5.5 4.4 11 0" stroke="#5b64f0" stroke-width="2" fill="none" stroke-linecap="round"/></svg></div>
+    <div class="bubble"><span class="typing"><i></i><i></i><i></i><span class="eta"></span></span></div>`;
+  stream.appendChild(typingRow);
+  scrollDown(true);
+  avatar.classList.add("thinking");
+  setStatus("busy", "ohmo 正在思考…");
+  etaStart = Date.now();
+  etaTimer = setInterval(() => {
+    const s = Math.round((Date.now() - etaStart) / 1000);
+    if (s >= 8) typingRow.querySelector(".eta").textContent =
+      s > 60 ? `已经想了 ${Math.floor(s / 60)} 分 ${s % 60} 秒，别急` : `已经想了 ${s}s`;
+  }, 1000);
+}
+function hideTyping() {
+  clearInterval(etaTimer);
+  removeEl(typingRow); typingRow = null;
+  avatar.classList.remove("thinking");
+}
+
+/* ---------- 错误条 ---------- */
+function showErr(text) {
+  errBar.textContent = text; errBar.classList.add("show");
+  setTimeout(() => errBar.classList.remove("show"), 6000);
+}
+
+/* ---------- 发送 ---------- */
+const COMPOSING = new WeakMap();
+input.addEventListener("compositionstart", () => COMPOSING.set(input, true));
+input.addEventListener("compositionend", () => COMPOSING.set(input, false));
+input.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !COMPOSING.get(input)) { e.preventDefault(); send(); }
+});
+input.addEventListener("input", () => {
+  input.style.height = "auto";
+  input.style.height = Math.min(input.scrollHeight, 132) + "px";
+  sendBtn.disabled = !input.value.trim() || pending;
+});
+sendBtn.addEventListener("click", send);
+
+async function send(raw) {
+  const text = (raw ?? input.value).trim();
+  if (!text || pending || !USER) return;
+  pending = true;
+  if (raw == null) { input.value = ""; input.style.height = "auto"; }
+  sendBtn.disabled = true;
+  setListening(0);
+  addMsg("me", text, Date.now());
+  showTyping();
+  try {
+    const res = await api(`/v1/chat/${USER.user_id}`, {
+      method: "POST", body: JSON.stringify({ message: text })
+    });
+    hideTyping();
+    if (res.decision === "listening") { setListening(res.pending || 1); }
+    else if (res.decision === "nudge") {
+      if (res.reply) addMsg("ai", res.reply, Date.now());
+      setListening(res.pending || 0);
+    } else if (res.ok && res.reply) {
+      setListening(0);
+      addMsg("ai", res.reply, Date.now());
+    } else {
+      setListening(0);
+      failBubble(`这次没连上 ohmo：${res.reply || "未知错误"}`, text);
+    }
+  } catch (e) {
+    hideTyping();
+    failBubble(`请求失败：${e.message}`, text);
+  } finally {
+    hideTyping();
+    pending = false;
+    sendBtn.disabled = !input.value.trim();
+    if (!listenChip) setStatus("", "在线");
+    input.focus();
+  }
+}
+function failBubble(msg, original) {
+  const row = document.createElement("div");
+  row.className = "row ai";
+  row.innerHTML = `<div class="msg-avatar"><svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="15" fill="#fff" opacity=".95"/></svg></div>
+    <div class="bubble error">${esc(msg)}
+      <br><button class="retry-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 12a9 9 0 1 0 2.6-6.3M3 4v5h5"/></svg>重试</button>
+    </div>`;
+  row.querySelector(".retry-btn").addEventListener("click", function () {
+    removeEl(row.closest(".row"));
+    send(original);
+  });
+  stream.appendChild(row);
+  scrollDown(true);
+}
+
+/* ---------- 主动性关怀轮询 ---------- */
+const PROACTIVE_MS = 12000;
+async function pollProactive(init = false) {
+  if (!USER || proactiveOffset == null && !init) return;
+  try {
+    const res = await api(`/v1/proactive/${USER.user_id}?since=${proactiveOffset ?? 0}`);
+    proactiveOffset = res.offset;
+    if (!init) for (const m of res.messages) {
+      setStatus("", "在线"); setListening(0);
+      const row = addMsg("ai", m.content, new Date(m.ts).getTime(), "proactive");
+      const tag = document.createElement("div");
+      tag.className = "proactive-tag";
+      tag.innerHTML = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.1 6.3L20 10l-5.9 1.7L12 18l-2.1-6.3L4 10l5.9-1.7z"/></svg>他主动想到了你`;
+      row.querySelector(".bubble").prepend(tag);
+      scrollDown(true);
+    }
+  } catch { /* 静默重试 */ }
+}
+setInterval(pollProactive, PROACTIVE_MS);
+
+/* ?debug=1 时输出首条 AI 气泡几何（排查布局用） */
+if (location.search.includes("debug")) window.addEventListener("load", () => setTimeout(() => {
+  const b = document.querySelector(".row.ai .bubble");
+  const info = document.createElement("div");
+  info.style.cssText = "position:fixed;top:0;left:0;z-index:99;background:#000;color:#0f0;font:13px monospace;padding:4px";
+  const r = b ? b.getBoundingClientRect() : { width: -1, right: -1 };
+  const g = document.querySelector(".game-card");
+  const gr = g ? g.getBoundingClientRect() : null;
+  info.textContent = `bubble w=${r.width.toFixed(0)} right=${r.right.toFixed(0)} vw=${innerWidth}`
+    + (gr ? ` | game top=${gr.top.toFixed(0)} h=${gr.height.toFixed(0)} scrollY=${scroller.scrollTop.toFixed(0)}` : " | no-game");
+  document.body.appendChild(info);
+}, 800));
+
+/* ---------- 游戏面板 ---------- */
+const G_ICON = {
+  rock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M6.2 9.2 9 5.4c.5-.7 1.6-.5 1.9.3l.4 1.2c.3.9 1.6.9 2 0l.3-.8c.3-.8 1.4-1 1.9-.3l2.4 3.4c.2.3.3.7.2 1l-.8 6.3c-.1.9-.9 1.5-1.8 1.5H8.5c-.9 0-1.6-.6-1.8-1.5l-.8-5.3c-.1-.4 0-.8.3-1z"/></svg>',
+  scissors: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="6" cy="6.5" r="2.6"/><circle cx="6" cy="17.5" r="2.6"/><path d="M20 4 8.2 15.9M14.5 14.5 20 20M8.2 8.1 12 12"/></svg>',
+  paper: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M14 2.5H6.5a2 2 0 0 0-2 2v15a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V8z"/><path d="M14 2.5V8h5.5"/></svg>'
+};
+const G_CN = { rock: "石头", scissors: "剪刀", paper: "布" };
+const G_BEATS = { rock: "scissors", scissors: "paper", paper: "rock" };
+let gamePanel = null, gameBusy = false;
+
+$("#gameBtn").addEventListener("click", () => gamePanel ? closeGame() : openGame());
+
+function closeGame() { removeEl(gamePanel); gamePanel = null; }
+
+async function openGame() {
+  if (!USER) return;
+  gamePanel = document.createElement("div");
+  gamePanel.className = "game-card";
+  gamePanel.innerHTML = `
+    <div class="g-head">
+      <span class="g-title">石头剪刀布</span><span class="g-sub">5 局 3 胜 · ohmo 会学你的套路</span>
+      <button class="g-close" aria-label="关闭">✕</button>
+    </div>
+    <div class="g-score">
+      <div class="g-side you"><b id="gYou">0</b><span>你</span></div>
+      <div class="g-round" id="gRound">第 1 局</div>
+      <div class="g-side ohmo"><b id="gAi">0</b><span>ohmo</span></div>
+    </div>
+    <div class="g-result" id="gResult">出拳吧，我看着你呢</div>
+    <div class="g-choices">
+      <button class="g-btn" data-mv="rock">${G_ICON.rock}<span>石头</span></button>
+      <button class="g-btn" data-mv="scissors">${G_ICON.scissors}<span>剪刀</span></button>
+      <button class="g-btn" data-mv="paper">${G_ICON.paper}<span>布</span></button>
+    </div>
+    <div class="g-history" id="gHist"></div>
+    <button class="g-again" id="gAgain">再来一局</button>`;
+  stream.parentElement.insertBefore(gamePanel, stream);
+  gamePanel.querySelector(".g-close").addEventListener("click", closeGame);
+  gamePanel.querySelectorAll(".g-btn").forEach((b) =>
+    b.addEventListener("click", () => gameMove(b.dataset.mv)));
+  gamePanel.querySelector("#gAgain").addEventListener("click", () => {
+    gamePanel.querySelector("#gAgain").classList.remove("show");
+    gameReset();
+  });
+  gamePanel.scrollIntoView({ block: "center" });
+  try {
+    const st = await api(`/v1/games/rps/${USER.user_id}/state`);
+    if (st.active && !st.finished) {
+      $("#gYou").textContent = st.user_score; $("#gAi").textContent = st.ai_score;
+      $("#gRound").textContent = `第 ${st.round} 局`;
+      $("#gResult").textContent = "（恢复进行中的对局）继续出拳";
+    }
+  } catch { /* 新对局即可 */ }
+}
+
+async function gameReset() {
+  try {
+    await api(`/v1/games/rps/${USER.user_id}/start`);
+    $("#gYou").textContent = "0"; $("#gAi").textContent = "0";
+    $("#gRound").textContent = "第 1 局";
+    $("#gHist").innerHTML = "";
+    const r = $("#gResult"); r.className = "g-result"; r.textContent = "新的一局，出拳吧";
+  } catch (e) { showErr(`开局失败：${e.message}`); }
+}
+
+async function gameMove(mv) {
+  if (gameBusy || !USER || !gamePanel) return;
+  gameBusy = true;
+  gamePanel.querySelectorAll(".g-btn").forEach((b) => b.disabled = true);
+  const resEl = $("#gResult");
+  resEl.className = "g-result"; resEl.textContent = "ohmo 出拳中…";
+  try {
+    const r = await api(`/v1/games/rps/${USER.user_id}/move`, {
+      method: "POST", body: JSON.stringify({ choice: mv })
+    });
+    if (!gamePanel) return;  // 面板在请求期间被关闭
+    $("#gYou").textContent = r.user_score; $("#gAi").textContent = r.ai_score;
+    const verdict = r.result === "user_win" ? "这局你赢了"
+      : r.result === "ai_win" ? "这局 ohmo 赢了" : "平局";
+    resEl.textContent = `你出${G_CN[r.user_choice]} · ohmo 出${G_CN[r.ai_choice]} —— ${verdict}`;
+    resEl.classList.add(r.result === "user_win" ? "win" : r.result === "ai_win" ? "lose" : "draw");
+    const dot = document.createElement("span");
+    dot.className = "g-dot " + (r.result === "user_win" ? "win" : r.result === "ai_win" ? "lose" : "draw");
+    $("#gHist").appendChild(dot);
+    if (r.finished) {
+      const you = r.user_score > r.ai_score;
+      $("#gRound").textContent = "终局";
+      resEl.textContent = you ? `🎉 ${r.user_score}:${r.ai_score} 你赢了！等 ohmo 说点什么…`
+        : r.user_score < r.ai_score ? `${r.user_score}:${r.ai_score} ohmo 赢了，等它嘚瑟两句…`
+        : `${r.user_score}:${r.ai_score} 平局，势均力敌`;
+      $("#gAgain").classList.add("show");
+    } else {
+      $("#gRound").textContent = `第 ${r.round} 局`;
+    }
+  } catch (e) {
+    if (!gamePanel) return;
+    const msg = String(e.message || e);
+    // 服务重启等原因导致对局丢失（409）→ 自动重开，不让玩家卡死
+    if (msg.includes("没有进行中的对局")) {
+      resEl.textContent = "对局已失效，自动重开…";
+      setTimeout(() => { if (gamePanel) gameReset(); }, 600);
+    } else {
+      resEl.textContent = `出拳失败：${msg}`;
+    }
+  } finally {
+    gameBusy = false;
+    if (gamePanel) gamePanel.querySelectorAll(".g-btn").forEach((b) => b.disabled = false);
+  }
+}
+
+/* ---------- 启动 ---------- */
+(async function boot() {
+  try {
+    let users = await api("/v1/users");
+    users = Array.isArray(users) ? users : [];
+    if (!users.length) {
+      await api("/v1/users", { method: "POST", body: JSON.stringify({ user_id: "toolsfox" }) });
+      users = await api("/v1/users");
+    }
+    USER = users[0];
+    const hist = await api(`/v1/history/${USER.user_id}?limit=80`);
+    if (hist.messages.length) {
+      for (const m of hist.messages) {
+        const t = m.ts ? new Date(m.ts).getTime() : null;
+        addMsg(m.role === "user" ? "me" : "ai", m.content, t);
+      }
+      scrollDown(true);
+    } else {
+      emptyState();
+    }
+    await pollProactive(true); // 同步偏移，不渲染历史主动消息
+    setStatus("", hist.messages.length ? "在线" : "在线 · 和他打个招呼吧");
+  } catch (e) {
+    setStatus("", "连接失败");
+    showErr(`无法连接后端：${e.message}。请确认 server.py 已启动。`);
+    emptyState(true);
+  }
+  input.focus();
+  if (location.search.includes("game=1")) openGame();
+})();
+
+function emptyState(offline = false) {
+  const wrap = document.createElement("div");
+  wrap.className = "empty";
+  wrap.innerHTML = offline
+    ? `<div class="halo"></div><h1>暂时找不到 ohmo</h1>
+       <p>后端没启动或连接失败。启动方式：<code>python backend/server.py</code></p>`
+    : `<div class="halo"></div><h1>我是 ohmo，你的全知 Agent。</h1>
+       <p>我会慢慢认识你、记住你说的话，也会在你需要的时机才开口。想说什么都可以——直接开始吧。</p>
+       <div class="chips">
+         <button class="chip">今天有点累</button>
+         <button class="chip">跟你说个事</button>
+         <button class="chip">最近在想什么</button>
+       </div>`;
+  if (!offline) wrap.querySelectorAll(".chip").forEach((c) =>
+    c.addEventListener("click", () => send(c.textContent)));
+  stream.parentElement.insertBefore(wrap, stream);
+  wrap.addEventListener("click", (e) => { if (e.target.closest(".chip")) { wrap.remove(); } }, { once: true });
+}
+</script>
+</body>
+</html>

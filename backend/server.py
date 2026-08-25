@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,7 @@ from config import getenv  # noqa: E402
 
 try:
     from fastapi import Depends, FastAPI, HTTPException
+    from fastapi.responses import FileResponse, JSONResponse
     from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
     from pydantic import BaseModel, Field
 except ImportError:
@@ -45,6 +47,22 @@ from users import (  # noqa: E402
     validate_user_id,
 )
 
+# 无鉴权模式（未设置 OMNISCIENT_API_TOKEN）下允许的 Host。
+# 恶意网页可通过 CSRF/DNS rebinding 把浏览器请求打到本机端口；
+# 校验 Host 头能阻断这类"驱动式"攻击（跨站请求会带攻击者域名）。
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", "testserver"}
+
+
+def _host_of(header_value: str) -> str:
+    """从 Host 头提取纯主机名（去掉端口，兼容 IPv6 方括号写法）。"""
+    v = header_value.strip()
+    if v.startswith("["):
+        end = v.find("]")
+        return v[1:end] if end != -1 else v.lstrip("[")
+    if v.count(":") == 1:
+        return v.rsplit(":", 1)[0]
+    return v
+
 
 class UserCreate(BaseModel):
     user_id: str = Field(..., min_length=1, max_length=64)
@@ -53,6 +71,12 @@ class UserCreate(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=10000)
+
+
+class RpsMove(BaseModel):
+    """石头剪刀布出拳请求（必须模块级定义：future annotations + FastAPI 解析限制）。"""
+
+    choice: str = Field(..., pattern="^(rock|scissors|paper)$")
 
 
 app: FastAPI | None = None
@@ -70,6 +94,20 @@ def build_app() -> FastAPI:
     app = FastAPI(title="个人全知Agent", version="0.3.0")
     service = MultiUserChatService()
     security = HTTPBearer(auto_error=False)
+
+    @app.middleware("http")
+    async def _local_host_guard(request, call_next):
+        # 仅在"无鉴权模式"（未配置 token）下启用：本机开发服务只接受本机 Host，
+        # 防止恶意网页通过 DNS rebinding / 跨站请求驱动这些无鉴权接口。
+        if not getenv("OMNISCIENT_API_TOKEN"):
+            raw = request.headers.get("host") or ""
+            extra = {h.strip() for h in getenv("OMNISCIENT_ALLOWED_HOSTS").split(",") if h.strip()}
+            if _host_of(raw) not in (LOCAL_HOSTS | extra):
+                return JSONResponse(
+                    {"detail": f"Host {raw!r} 不被允许（未配置 OMNISCIENT_API_TOKEN 时仅限本机访问）"},
+                    status_code=403,
+                )
+        return await call_next(request)
 
     def _auth(cred: HTTPAuthorizationCredentials | None = Depends(security)) -> None:
         token = getenv("OMNISCIENT_API_TOKEN")
@@ -132,6 +170,111 @@ def build_app() -> FastAPI:
             return run_evolution_cycle(user)
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"进化任务异常: {exc}")
+
+    @app.get("/v1/proactive/{user_id}")
+    def proactive_endpoint(user_id: str, since: int = 0, _: None = Depends(_auth)) -> dict[str, Any]:
+        """拉取主动关怀消息（客户端轮询：?since=<上次返回的 offset>）。"""
+        try:
+            user = get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        import proactive
+
+        messages, offset = proactive.read_outbox(user.home, max(0, since))
+        return {"user_id": user.user_id, "messages": messages, "offset": offset}
+
+    @app.get("/v1/history/{user_id}")
+    def history_endpoint(user_id: str, limit: int = 80, _: None = Depends(_auth)) -> dict[str, Any]:
+        """最近对话记录（来自沙箱会话日志），供 Web 端刷新后恢复上下文。"""
+        try:
+            user = get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        from users import read_session_log
+
+        limit = max(1, min(limit, 500))
+        rows = read_session_log(user)
+        return {"user_id": user.user_id, "total": len(rows), "messages": rows[-limit:]}
+
+    # ---------- 游戏模块（石头剪刀布） ----------
+
+    from games.rps import RpsGame, generate_insight  # 局部导入，缺依赖不影响主服务
+
+    _games: dict[str, RpsGame] = {}
+    _games_lock = threading.Lock()
+
+    def _game_for(uid: str, home) -> RpsGame:
+        with _games_lock:
+            if uid not in _games:
+                _games[uid] = RpsGame(home)
+            return _games[uid]
+
+    def _insight_job(user, record: dict) -> None:
+        """终局洞察：后台生成 → 写入 rps.jsonl 与 outbox（聊天里可见）。"""
+        try:
+            import proactive
+            from users import user_lock
+
+            key = getenv("DEEPSEEK_API_KEY")
+            if not key:
+                return
+            persona = proactive.read_persona(user.home)
+            text = generate_insight(record, persona, key)
+            if not text:
+                return
+            with user_lock(user):
+                _game_for(user.user_id, user.home).log_event(
+                    {"type": "insight", "match_id": record.get("match_id"), "content": text}
+                )
+                proactive.append_outbox(user.home, "game_insight", text)
+        except Exception:
+            pass  # 洞察是彩蛋，失败静默
+
+    @app.get("/v1/games/rps/{user_id}/state")
+    def rps_state(user_id: str, _: None = Depends(_auth)) -> dict[str, Any]:
+        try:
+            user = get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        return _game_for(user.user_id, user.home).state()
+
+    @app.post("/v1/games/rps/{user_id}/start")
+    def rps_start(user_id: str, _: None = Depends(_auth)) -> dict[str, Any]:
+        try:
+            user = get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        return _game_for(user.user_id, user.home).start()
+
+    @app.post("/v1/games/rps/{user_id}/move")
+    def rps_move(user_id: str, payload: RpsMove, _: None = Depends(_auth)) -> dict[str, Any]:
+        try:
+            user = get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        game = _game_for(user.user_id, user.home)
+        try:
+            result = game.move(payload.choice)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        if result.get("finished"):
+            record = game.last_match_record()
+            if record:
+                threading.Thread(target=_insight_job, args=(user, record), daemon=True).start()
+        return result
+
+    web_index = Path(__file__).resolve().parent / "web" / "index.html"
+
+    @app.get("/", include_in_schema=False)
+    def index_page() -> Any:
+        """Web 聊天界面（单文件，零依赖）。"""
+        if web_index.is_file():
+            return FileResponse(web_index, media_type="text/html")
+        raise HTTPException(status_code=404, detail="web/index.html 不存在")
 
     return app
 

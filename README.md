@@ -85,6 +85,67 @@ python backend/chat/ohmo_chat.py
 
 技术实现：`backend/chat/decider.py`（回复时机决策器）+ `backend/chat/ohmo_chat.py`（CLI 入口）。
 
+## 🖥️ Web 聊天界面
+
+```bash
+pip install -r backend/requirements.txt   # fastapi + uvicorn
+python backend/server.py --port 8000      # 或 uvicorn backend.server:app --factory
+# 浏览器打开 http://127.0.0.1:8000/
+```
+
+- **单用户直进**：打开即是对话框，自动加载最近历史（`GET /v1/history/{user_id}`）
+- LobeChat 气质：暗色玻璃 + 蓝紫渐变 + 呼吸光环（头像光环颜色 = AI 状态：思考/倾听/在线）
+- **倾听可视化**：AI 决定"先听完再回"时，界面实时显示"正在倾听 · 已缓存 N 条"
+- **长思考安抚**：ohmo 回复慢时打字动画 + 耗时提示
+- **主动性关怀**：AI 主动消息带"✦ 他主动想到了你"标签降临（12s 轮询）
+- 深浅主题跟随系统 + 手动切换；移动端适配（安全区/键盘/手势滚动）
+- 零依赖单文件：`backend/web/index.html`，设计系统见 `DESIGN.md`
+
+## 🌤️ 主动性关怀（Proactive Care）
+
+**Agent 不再只是被动应答——它会主动想到你。**
+
+| 触发器 | 行为 |
+|---|---|
+| 早安（06:30–09:30）/ 午餐（11:30–13:30）/ 晚餐（17:00–19:30） | 到点主动问候一句，结合你的画像带点小俏皮 |
+| 夜深休息（22:15–23:24） | 提醒别熬太久，早点睡 |
+| 长时间沉默（白天 ≥6 小时没说话） | 轻声问候近况 |
+
+**防打扰护栏**（全部通过才会发）：
+- 安静时段 23:30–07:00 一律沉默
+- 你正在对话中（15 分钟内有活动）绝不打断
+- 同类窗口每天最多一次；两条主动消息间隔 ≥3 小时；每日 ≤4 条
+
+```bash
+# 常驻调度（独立进程，配合 CLI 或 HTTP 使用）
+python backend/proactive.py --daemon
+# 手动跑一轮看效果
+python backend/proactive.py --once
+```
+
+投递通道：
+- **CLI**：`ohmo_chat.py` 运行中后台线程自动接收，主动消息会实时打印出来
+- **HTTP**：`GET /v1/proactive/{user_id}?since=<offset>` 轮询拉取（Web/移动端用）
+
+生成失败自动降级为内置模板语，调度永不阻塞。技术实现：`backend/proactive.py`。
+
+## 🎮 游戏模块（石头剪刀布）
+
+Web 界面右上角游戏手柄图标开局，**5 局 3 胜**：
+
+- **ohmo 会学你的套路**：一阶马尔科夫预测你的下一拳（70% 反制 + 30% 随机探索），连出同一拳会被针对
+- **节点全量落盘**：开局/每回合出拳（含策略标注）/终局/洞察，全部写入沙箱 `games/rps.jsonl`，为"通过游戏了解用户观念"的数据分析留素材（对应模块二设计要求）
+- **终局洞察反哺画像**：打完 ohmo 会根据你的出拳序列在聊天里给你一句性格观察（如"三连石头？铁头功教学局吧"），走主动性关怀通道送达
+
+```bash
+# API 也可直接玩
+POST /v1/games/rps/{user_id}/start
+POST /v1/games/rps/{user_id}/move   {"choice": "rock|scissors|paper"}
+GET  /v1/games/rps/{user_id}/state
+```
+
+技术实现：`backend/games/rps.py`（纯引擎，可单测可复用）+ Web 游戏面板。
+
 ## 📂 项目结构
 
 ```
@@ -98,6 +159,7 @@ python backend/chat/ohmo_chat.py
 │   ├── chat/
 │   │   ├── decider.py         # ⭐ 回复时机决策器（reply_now/listening/nudge）
 │   │   └── ohmo_chat.py       # 类人对话 CLI 入口（倾听 + 多句一答）
+│   ├── proactive.py           # ⭐ 主动性关怀（时间窗触发 + 防打扰护栏）
 │   ├── users.py               # 多用户数据隔离（沙箱 + 环境隔离 + 文件锁）
 │   ├── multi_user.py          # 多用户对话服务（按用户会话状态）
 │   ├── evolution.py           # 自主进化（每用户 memory_extract + 守护）
