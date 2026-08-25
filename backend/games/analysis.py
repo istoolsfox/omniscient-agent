@@ -54,7 +54,7 @@ def _analyze_g2048(rows: list[dict]) -> dict:
     total_moves = sum(int(e.get("moves", 0) or 0) for e in ends)
     best = max((int(e.get("score", 0) or 0) for e in ends), default=0)
     max_tile = max((int(e.get("max_tile", 0) or 0) for e in ends), default=0)
-    avg_score = round(best and sum(int(e.get("score", 0) or 0) for e in ends) / len(ends), 1) if ends else 0
+    avg_score = round(sum(int(e.get("score", 0) or 0) for e in ends) / len(ends), 1) if ends else 0
     return {
         "plays": len(ends),
         "best_score": best,
@@ -253,22 +253,24 @@ def _infer_goals(per_game: dict) -> list[dict]:
 
 # ---------- 轨迹时间线 ----------
 
+_SUMMARY_FNS = {
+    "g2048": lambda e: f"得分 {e.get('score')} · 最大方块 {e.get('max_tile')}",
+    "snake": lambda e: f"{e.get('score')} 个食物 · {e.get('death')} 终",
+    "gomoku": lambda e: "你赢了" if e.get("winner") == "user"
+        else "ohmo 赢了" if e.get("winner") == "ai" else "平局",
+    "rps": lambda e: f"{e.get('user_score')}:{e.get('ai_score')} "
+        + ("你赢" if e.get("winner") == "user" else "ohmo 赢" if e.get("winner") == "ai" else "平"),
+}
+
+
 def _timeline(user_home: Path, limit: int = 8) -> list[dict]:
     items: list[dict] = []
     for game in ALLOWED_GAMES:
         for e in _read_events(user_home, game):
             if e.get("type") != "end":
                 continue
-            summary = {
-                "g2048": lambda e: f"得分 {e.get('score')} · 最大方块 {e.get('max_tile')}",
-                "snake": lambda e: f"{e.get('score')} 个食物 · {e.get('death')} 终",
-                "gomoku": lambda e: "你赢了" if e.get("winner") == "user"
-                    else "ohmo 赢了" if e.get("winner") == "ai" else "平局",
-                "rps": lambda e: f"{e.get('user_score')}:{e.get('ai_score')} "
-                    + ("你赢" if e.get("winner") == "user" else "ohmo 赢" if e.get("winner") == "ai" else "平"),
-            }[game](e)
             items.append({"ts": e.get("ts", ""), "game": game,
-                          "label": GAME_LABELS[game], "summary": summary})
+                          "label": GAME_LABELS[game], "summary": _SUMMARY_FNS[game](e)})
     items.sort(key=lambda x: x["ts"], reverse=True)
     return items[:limit]
 

@@ -73,14 +73,14 @@ def load(user_home: Path, *, now: datetime | None = None) -> MoodState:
         )
     except (OSError, ValueError, json.JSONDecodeError):
         return state
-    # 时间衰减：向中性回归
+    # 时间衰减：向中性回归（容忍 updated_at 新旧格式混用导致的类型异常）
     if state.updated_at:
         try:
             hours = max(0.0, (now - datetime.fromisoformat(state.updated_at)).total_seconds() / 3600)
             k = 0.5 ** (hours / HALF_LIFE_HOURS)
             state.valence *= k
             state.energy = 0.5 + (state.energy - 0.5) * k
-        except ValueError:
+        except (ValueError, TypeError):
             pass
     return state
 

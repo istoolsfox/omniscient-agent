@@ -86,6 +86,19 @@ class HumanizeTestCase(unittest.TestCase):
         self.assertLessEqual(len(chunks), 3)
         self.assertEqual("".join(chunks), text)  # 内容不丢
 
+    def test_split_preserves_newlines(self) -> None:
+        """回归：多行回复（markdown 列表）拆分后换行不能丢。"""
+        text = ("看到数据了——今天上午十点开始就有记录，五子棋还跟 AI 实打实对战了几局，看来不是随便写死的。\n"
+                "几个我好奇的：\n"
+                "1. 五子棋的 AI 是怎么写的，传统搜索还是评估函数？\n"
+                "2. 这四款游戏是统一前端框架做的，还是各自独立的？\n"
+                "3. 下一步准备做啥，位置感知还是把游戏数据喂给记忆系统？慢慢说，我不急。")
+        chunks = split_reply(text)
+        self.assertEqual("".join(chunks), text)
+        self.assertEqual(text.count("\n"), "".join(chunks).count("\n"))
+        # 列表行不能被压到同一行
+        self.assertTrue(any(c.count("\n") >= 2 for c in chunks))
+
     def test_delay_bounds(self) -> None:
         for _ in range(50):
             d = think_delay_ms("这是一条测试消息" * 10)

@@ -19,13 +19,18 @@ _TYPO_PROBABILITY = 0.02
 
 
 def split_reply(text: str, *, max_chunks: int = 3, target_len: int = 80) -> list[str]:
-    """把回复拆成 1~max_chunks 条气泡（短回复不拆）。"""
+    """把回复拆成 1~max_chunks 条气泡（短回复不拆）。
+
+    保真约束："".join(chunks) == text——保留原始换行/空白，
+    否则 markdown 列表会被压成一行（实测踩过）。
+    """
     text = (text or "").strip()
     if not text:
         return []
     if len(text) <= target_len:
         return [text]
-    parts = [p.strip() for p in _SENTENCE_RE.split(text) if p.strip()]
+    # 不 strip、不丢段：独立成段的 "\n" 也保留，拼接后与原文完全一致
+    parts = [p for p in _SENTENCE_RE.split(text) if p]
     if len(parts) <= 1:
         return [text]
     # 贪心合并：尽量均匀分成 2~3 条，每条接近 target_len
@@ -38,7 +43,7 @@ def split_reply(text: str, *, max_chunks: int = 3, target_len: int = 80) -> list
             chunks.append(cur)
             cur = p
         else:
-            cur = f"{cur}{p}" if not cur else f"{cur}{p}"
+            cur += p
     if cur:
         chunks.append(cur)
     return chunks or [text]
