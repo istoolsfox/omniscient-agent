@@ -12,9 +12,11 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+import mood as mood_mod
 from chat.decider import ReplyDecider  # noqa: F401
 from chat.ohmo_chat import NUDGE_MIN_INTERVAL, RECENT_CAP, run_ohmo
 from config import require_env
+from humanize import chunk_delays_ms, maybe_typo, split_reply, think_delay_ms
 from users import User, append_session_log
 
 
@@ -74,6 +76,8 @@ class MultiUserChatService:
 
             if mode == "reply_now":
                 merged = "\n".join([*sess.pending, message]) if sess.pending else message
+                # 情绪注入：让 ohmo 带着连续的心情说话
+                merged = mood_mod.inject(merged, mood_mod.load(user.home))
                 ok, reply = run_ohmo(merged, cont=sess.session_started, user=user)
                 if not ok:
                     sess.pending.append(message)  # 失败保留，下次合并重发
@@ -90,7 +94,23 @@ class MultiUserChatService:
                     sess.recent = sess.recent[-RECENT_CAP:]
                 append_session_log(user, "assistant", reply)
                 sess.last_reply_ts = now
-                return {"decision": mode, "ok": True, "reply": reply, "pending": 0}
+                # 后台更新情绪状态（LLM，失败静默），让心情跨轮连续
+                mood_mod.update_async(
+                    user.home, self._api_key, [m["content"] for m in sess.recent[-6:]]
+                )
+                # 回复节奏拟人：拆气泡 + 思考延迟（低概率错字由 maybe_typo 处理）
+                chunks, _ = maybe_typo(split_reply(reply))
+                mood_now = mood_mod.load(user.home)
+                return {
+                    "decision": mode,
+                    "ok": True,
+                    "reply": reply,
+                    "chunks": chunks,
+                    "think_ms": think_delay_ms(reply, mood_now.energy),
+                    "chunk_delays": chunk_delays_ms(chunks),
+                    "pending": 0,
+                    "mood": mood_mod.describe(mood_now),
+                }
 
             if mode == "nudge":
                 nudge_text = decision.get("nudge_text") or "嗯嗯，我在听。"

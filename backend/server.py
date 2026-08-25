@@ -212,6 +212,20 @@ def build_app() -> FastAPI:
         rows = read_session_log(user)
         return {"user_id": user.user_id, "total": len(rows), "messages": rows[-limit:]}
 
+    @app.get("/v1/mood/{user_id}")
+    def mood_endpoint(user_id: str, _: None = Depends(_auth)) -> dict[str, Any]:
+        """ohmo 当前情绪状态（含时间衰减后的自然语言描述）。"""
+        try:
+            user = get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        import mood as mood_mod
+
+        state = mood_mod.load(user.home)
+        return {"user_id": user.user_id, **state.to_dict(), "describe": mood_mod.describe(state)}
+
     # ---------- 游戏模块（石头剪刀布） ----------
 
     from games.rps import RpsGame, generate_insight  # 局部导入，缺依赖不影响主服务

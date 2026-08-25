@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import sys
 import time
 from dataclasses import dataclass, field
@@ -45,6 +46,13 @@ except ImportError:
 OUTBOX_DIR = "proactive"
 OUTBOX_FILE = "proactive/outbox.jsonl"
 STATE_FILE = "proactive/state.json"
+
+# ---- 记忆回调（"突然想起你"）：从旧记忆里挑一条自然地提起 ----
+MEMORY_DIR = ".ohmo/memory"          # 相对用户沙箱根
+CALLBACK_MIN_AGE_DAYS = 3.0          # 记忆至少这么旧才值得"回访"
+CALLBACK_REVISIT_DAYS = 7.0          # 同一条记忆一周内不重复提起
+CALLBACK_SCAN_LIMIT = 400            # 单条记忆最多读取的字符数
+
 
 def _num(name: str, default: float) -> float:
     """读数值型环境变量；坏值回退默认并告警，不让配置错误炸掉导入。"""
@@ -72,6 +80,7 @@ TRIGGERS: dict[str, tuple[float, float, str]] = {
     "lunch": (11.5, 13.5, "到饭点了，去吃点好的，别糊弄。"),
     "dinner": (17.0, 19.5, "晚饭时间啦，今天想吃点什么？"),
     "night_rest": (22.25, 23.4, "夜深了，别熬太久，早点休息。"),
+    "memory_callback": (0.0, 0.0, "突然想起你之前说的事，后来怎么样了？"),
 }
 
 
@@ -83,6 +92,7 @@ class ProactiveState:
     sent_windows: list[str] = field(default_factory=list)
     count_today: int = 0
     last_sent_ts: float = 0.0
+    callbacks: dict[str, str] = field(default_factory=dict)  # 记忆文件名 -> 最近提起日期
 
 
 def _load_state(user_home: Path) -> ProactiveState:
@@ -94,6 +104,7 @@ def _load_state(user_home: Path) -> ProactiveState:
             sent_windows=list(data.get("sent_windows") or []),
             count_today=int(data.get("count_today") or 0),
             last_sent_ts=float(data.get("last_sent_ts") or 0),
+            callbacks={str(k): str(v) for k, v in (data.get("callbacks") or {}).items()},
         )
     except (OSError, ValueError, json.JSONDecodeError):
         return ProactiveState()
@@ -109,6 +120,7 @@ def _save_state(user_home: Path, state: ProactiveState) -> None:
                 "sent_windows": state.sent_windows,
                 "count_today": state.count_today,
                 "last_sent_ts": state.last_sent_ts,
+                "callbacks": state.callbacks,
             },
             ensure_ascii=False,
             indent=2,
@@ -146,7 +158,49 @@ def last_activity_ts(user_home: Path) -> float:
     return last
 
 
-def pick_trigger(now: datetime, state: ProactiveState, activity_ts: float) -> str | None:
+def eligible_memory(user_home: Path, state: ProactiveState,
+                    now: datetime) -> tuple[str, str] | None:
+    """挑一条值得"回访"的旧记忆，返回 (标题, 内容摘要)；没有返回 None。
+
+    条件：记忆文件至少 3 天没更新，且最近 7 天没被提起过。
+    """
+    mem_dir = user_home / MEMORY_DIR
+    if not mem_dir.is_dir():
+        return None
+    candidates: list[Path] = []
+    try:
+        files = list(mem_dir.glob("*.md"))
+    except OSError:
+        return None
+    for p in files:
+        try:
+            age_days = (now.timestamp() - p.stat().st_mtime) / 86400
+        except OSError:
+            continue
+        if age_days < CALLBACK_MIN_AGE_DAYS:
+            continue
+        last = state.callbacks.get(p.stem)  # 与 run_cycle 落盘的键（stem）保持一致
+        if last:
+            try:
+                if (now - datetime.fromisoformat(last)).total_seconds() < CALLBACK_REVISIT_DAYS * 86400:
+                    continue
+            except ValueError:
+                pass
+        candidates.append(p)
+    if not candidates:
+        return None
+    pick = random.choice(candidates)
+    try:
+        content = pick.read_text(encoding="utf-8")[:CALLBACK_SCAN_LIMIT].strip()
+    except OSError:
+        return None
+    if not content:
+        return None
+    return pick.stem, content
+
+
+def pick_trigger(now: datetime, state: ProactiveState, activity_ts: float,
+                 has_callback: bool = False) -> str | None:
     """按当前时间与状态挑一个该发的触发器；不该发返回 None。
 
     纯函数（时钟与状态都由入参注入），方便测试。
@@ -192,6 +246,10 @@ def pick_trigger(now: datetime, state: ProactiveState, activity_ts: float) -> st
     ):
         return "silence_checkin"
 
+    # 记忆回调："突然想起你"——优先级最低，但最有"被记住"的感觉
+    if has_callback and "memory_callback" not in state.sent_windows:
+        return "memory_callback"
+
     return None
 
 
@@ -235,6 +293,7 @@ def generate_message(
         "dinner": "现在是晚餐时间",
         "night_rest": "现在是深夜，用户可能还在熬夜",
         "silence_checkin": "用户已经好几个小时没和你说话了，轻轻问候一下近况",
+        "memory_callback": "你突然想起用户之前说过的一件事（见下方记忆），自然地提起它，并关心后续进展",
     }.get(trigger, "")
     user_payload = f"{window_hint}\n\n{persona or '（暂无用户画像）'}"
 
@@ -312,14 +371,23 @@ def run_cycle_for_user(user_home: Path, *, api_key: str, now: datetime | None = 
     now = now or datetime.now()
     state = _load_state(user_home)
     activity = last_activity_ts(user_home)
-    trigger = pick_trigger(now, state, activity)
+    memory = eligible_memory(user_home, state, now)
+    trigger = pick_trigger(now, state, activity, has_callback=memory is not None)
     if trigger is None:
         return None
 
-    persona = read_persona(user_home)
-    fallback = TRIGGERS.get(trigger, (0, 0, "在想你。"))[2]
+    if trigger == "memory_callback" and memory:
+        title, content = memory
+        persona = f"<一段旧记忆（标题：{title}）>\n{content}\n</一段旧记忆>\n\n{read_persona(user_home)}"
+        fallback = f"突然想起你之前提过「{title}」，后来怎么样了？"
+    else:
+        persona = read_persona(user_home)
+        fallback = TRIGGERS.get(trigger, (0, 0, "在想你。"))[2]
     gen = generate or generate_message
-    ok, text = gen(trigger, persona, api_key=api_key, fallback=fallback)
+    try:
+        ok, text = gen(trigger, persona, api_key=api_key, fallback=fallback)
+    except Exception:
+        ok, text = False, fallback  # 生成器自身崩溃也降级，调度永不阻塞
 
     with user_lock_from_home(user_home):
         # 双检：拿到锁后以沙箱里已持久化的状态为准，确认窗口没被并发消费。
@@ -336,6 +404,8 @@ def run_cycle_for_user(user_home: Path, *, api_key: str, now: datetime | None = 
         state.sent_windows.append(trigger)
         state.count_today += 1
         state.last_sent_ts = now.timestamp()
+        if trigger == "memory_callback" and memory:
+            state.callbacks[memory[0]] = today  # 用文件 stem 记录，7 天内不重复
         _save_state(user_home, state)
 
     return {"trigger": trigger, "content": text, "generated_by_llm": ok, "record": record}

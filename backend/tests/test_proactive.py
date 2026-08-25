@@ -181,6 +181,84 @@ class ProactiveTestCase(unittest.TestCase):
         finally:
             proactive.MIN_INTERVAL = original_interval
 
+    # ---------- 记忆回调（"突然想起你"） ----------
+
+    def _make_old_memory(self, home, name: str, age_days: float, content: str = "我想去新疆自驾") -> None:
+        import os
+        import time
+
+        import proactive
+
+        mem = home / proactive.MEMORY_DIR
+        mem.mkdir(parents=True, exist_ok=True)
+        p = mem / f"{name}.md"
+        p.write_text(content, encoding="utf-8")
+        old = time.time() - age_days * 86400
+        os.utime(p, (old, old))
+
+    def test_eligible_memory_filters_by_age_and_revisit(self) -> None:
+        import proactive
+
+        eve = users.create_user("eve")
+        state = proactive.ProactiveState()
+        self.assertIsNone(proactive.eligible_memory(eve.home, state, _dt(2026, 8, 24, 15, 0)))
+
+        # 太新（1 天）→ 不合格
+        self._make_old_memory(eve.home, "new_mem", age_days=1)
+        self.assertIsNone(proactive.eligible_memory(eve.home, state, _dt(2026, 8, 24, 15, 0)))
+
+        # 足够旧 → 合格
+        self._make_old_memory(eve.home, "xinjiang", age_days=5)
+        got = proactive.eligible_memory(eve.home, state, _dt(2026, 8, 24, 15, 0))
+        self.assertIsNotNone(got)
+        self.assertIn(got[0], ("new_mem", "xinjiang"))  # new_mem 太新会被过滤，实际只会挑 xinjiang
+        self.assertEqual(got[0], "xinjiang")
+
+        # 7 天内提起过 → 不再重复
+        state.callbacks["xinjiang"] = "2026-08-22"
+        self.assertIsNone(proactive.eligible_memory(eve.home, state, _dt(2026, 8, 24, 15, 0)))
+
+    def test_memory_callback_end_to_end(self) -> None:
+        import proactive
+
+        finn = users.create_user("finn")
+        self._make_old_memory(finn.home, "xinjiang", age_days=5, content="计划明年去新疆自驾")
+        fake_gen = lambda *a, **k: (True, "想起你说过想去新疆自驾，计划得怎么样啦？")  # noqa: E731
+
+        # 15:00 白天、无任何窗口命中、有可回访记忆 → memory_callback
+        result = proactive.run_cycle_for_user(
+            finn.home, api_key="sk-test", now=_dt(2026, 8, 24, 15, 0), generate=fake_gen
+        )
+        self.assertIsNotNone(result)
+        self.assertEqual(result["trigger"], "memory_callback")
+        self.assertIn("新疆", result["content"])
+
+        # 状态里记住了这条记忆，当天不再重复
+        state = proactive._load_state(finn.home)
+        self.assertIn("xinjiang", state.callbacks)
+
+        again = proactive.run_cycle_for_user(
+            finn.home, api_key="sk-test", now=_dt(2026, 8, 24, 15, 30),
+            generate=lambda *a, **k: (True, "又来了"),
+        )
+        self.assertIsNone(again)  # 同窗一天一次护栏
+
+    def test_memory_callback_fallback_template(self) -> None:
+        import proactive
+
+        gary = users.create_user("gary")
+        self._make_old_memory(gary.home, "健身计划", age_days=10, content="打算开始健身")
+
+        def failing_gen(*a, **k):
+            raise RuntimeError("llm down")
+
+        result = proactive.run_cycle_for_user(
+            gary.home, api_key="sk-test", now=_dt(2026, 8, 24, 15, 0), generate=failing_gen
+        )
+        self.assertIsNotNone(result)
+        self.assertFalse(result["generated_by_llm"])
+        self.assertIn("健身计划", result["content"])  # 降级模板带上记忆标题
+
     def test_llm_failure_falls_back_to_template(self) -> None:
         import proactive
 

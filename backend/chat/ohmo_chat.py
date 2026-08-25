@@ -43,8 +43,10 @@ for _p in (_BACKEND_DIR, _CHAT_DIR):
         sys.path.insert(0, _p)
 
 import proactive  # noqa: E402
+import mood as mood_mod  # noqa: E402
 from config import getenv, ohmo_bin, require_env  # noqa: E402
 from decider import ReplyDecider  # noqa: E402
+from humanize import chunk_delays_ms, maybe_typo, split_reply  # noqa: E402
 from users import User, append_session_log, ensure_user, user_env, user_lock  # noqa: E402
 
 PROFILE = getenv("OHMO_PROFILE", "deepseek")
@@ -214,6 +216,8 @@ def main(argv: list[str] | None = None) -> int:
         if mode == "reply_now":
             # 把缓存的多句 + 当前句合并，一次发给 ohmo（多句一答）
             merged = "\n".join([*pending, line]) if pending else line
+            # 情绪注入：让 ohmo 带着连续的心情说话
+            merged = mood_mod.inject(merged, mood_mod.load(user.home))
             ok, reply = run_ohmo(merged, cont=session_started, user=user)
             if not ok:
                 print(f"⚠ {reply}\n", file=sys.stderr)
@@ -221,10 +225,16 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             pending = []
             session_started = True
-            print(f"AI > {reply}\n")
+            # 回复节奏拟人：分几条打印，中间留"打字间隔"
+            chunks, _ = maybe_typo(split_reply(reply))
+            print(f"AI > {chunks[0]}\n")
+            for c, d in zip(chunks[1:], chunk_delays_ms(chunks)):
+                time.sleep(min(d, 1000) / 1000)
+                print(f"AI > {c}\n")
             recent = _push(recent, {"role": "assistant", "content": reply})
             append_session_log(user, "assistant", reply)
             last_reply_ts = now
+            mood_mod.update_async(user.home, api_key, [m["content"] for m in recent[-6:]])
 
         elif mode == "nudge":
             # 倾诉中轻插一句（有间隔限制），继续倾听
