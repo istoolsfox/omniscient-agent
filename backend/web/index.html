@@ -268,7 +268,7 @@ textarea::placeholder { color: var(--text-3); }
 }
 .err-bar.show { display: block; animation: rise .3s var(--ease-out) both; }
 
-/* ---------- 游戏面板 ---------- */
+/* ---------- 游戏中心 ---------- */
 .game-card {
   max-width: 760px; margin: 0 auto; width: 100%;
   background: var(--panel);
@@ -284,6 +284,47 @@ textarea::placeholder { color: var(--text-3); }
 .g-sub { font-size: 12px; color: var(--text-3); }
 .g-close { margin-left: auto; color: var(--text-3); width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; }
 .g-close:hover { background: var(--panel-in); color: var(--text); }
+
+/* 游戏选择卡片 */
+.g-hub { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin-top: 14px; }
+.g-hub button {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 8px;
+  padding: 14px; border-radius: var(--r-md); text-align: left;
+  background: var(--panel-in); border: 1px solid var(--line);
+  transition: all .22s var(--ease-out);
+}
+.g-hub button:hover { border-color: rgba(120, 116, 250, .55); transform: translateY(-2px); }
+.g-hub .gh-name { font-weight: 650; font-size: 14px; color: var(--text); }
+.g-hub .gh-sub { font-size: 11.5px; color: var(--text-3); line-height: 1.45; }
+.g-hub svg { width: 22px; height: 22px; color: var(--acc-b); }
+
+/* 游戏内顶部：返回 + 标题 + 记分 */
+.g-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.g-back { color: var(--text-2); width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; border: 1px solid var(--line); }
+.g-back:hover { color: var(--text); background: var(--panel-in); }
+.g-back svg { width: 15px; height: 15px; }
+.g-stats { margin-left: auto; display: flex; gap: 14px; font-size: 12px; color: var(--text-3); }
+.g-stats b { color: var(--text); font-size: 14px; margin-left: 4px; }
+
+/* 通用覆盖层（游戏结束/胜利） */
+.g-overlay {
+  position: absolute; inset: 0; z-index: 3;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--panel-solid) 78%, transparent);
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  animation: fadeGlow .35s ease both;
+}
+.g-overlay .go-title { font-size: 19px; font-weight: 750; letter-spacing: -.02em; }
+.g-overlay .go-sub { font-size: 13px; color: var(--text-2); }
+.g-overlay button {
+  margin-top: 4px; padding: 8px 24px; border-radius: 999px; font-weight: 600; font-size: 13.5px; color: #fff;
+  background: linear-gradient(135deg, var(--acc-a), var(--acc-b));
+  box-shadow: 0 8px 20px -7px rgba(104, 98, 250, .6);
+}
+.g-overlay button:hover { transform: scale(1.05); }
+
+/* ---------- 猜拳（保留） ---------- */
 .g-score { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 14px; margin: 16px 0 4px; }
 .g-side { display: flex; flex-direction: column; align-items: center; gap: 1px; }
 .g-side b { font-size: 30px; font-weight: 750; letter-spacing: -.03em; line-height: 1.1; }
@@ -309,15 +350,51 @@ textarea::placeholder { color: var(--text-3); }
 .g-dot.win { background: var(--ok); border-color: transparent; }
 .g-dot.lose { background: var(--danger); border-color: transparent; }
 .g-dot.draw { background: var(--text-3); border-color: transparent; }
-.g-again {
-  display: none; margin: 14px auto 0; padding: 9px 26px; border-radius: 999px;
-  font-weight: 600; color: #fff; font-size: 14px;
-  background: linear-gradient(135deg, var(--acc-a), var(--acc-b));
-  box-shadow: 0 8px 20px -7px rgba(104, 98, 250, .6);
-  transition: transform .2s var(--ease-out);
+
+/* ---------- 2048 ---------- */
+.g2048-wrap { position: relative; max-width: 400px; margin: 0 auto; touch-action: none; user-select: none; -webkit-user-select: none; }
+.g2048-grid {
+  position: relative; aspect-ratio: 1;
+  background: var(--panel-in); border: 1px solid var(--line); border-radius: var(--r-md);
+  padding: 8px; display: grid; grid-template: repeat(4, 1fr) / repeat(4, 1fr); gap: 8px;
 }
-.g-again:hover { transform: scale(1.05); }
-.g-again.show { display: block; }
+.g2048-cell { background: color-mix(in srgb, var(--text-3) 14%, transparent); border-radius: 8px; }
+.g2048-tile {
+  position: absolute; width: calc((100% - 40px) / 4); height: calc((100% - 40px) / 4);
+  border-radius: 8px; display: grid; place-items: center;
+  font-weight: 800; letter-spacing: -.03em;
+  transition: left .13s var(--ease-out), top .13s var(--ease-out);
+  z-index: 1;
+}
+.g2048-tile.pop { animation: tilePop .18s var(--ease-out); }
+@keyframes tilePop { 0% { scale: .55; } 70% { scale: 1.08; } 100% { scale: 1; } }
+.tv-2   { background: #eee4da; color: #776e65; font-size: clamp(20px, 6vw, 30px); }
+.tv-4   { background: #ede0c8; color: #776e65; font-size: clamp(20px, 6vw, 30px); }
+.tv-8   { background: #f2b179; color: #fff; font-size: clamp(20px, 6vw, 30px); }
+.tv-16  { background: #f59563; color: #fff; font-size: clamp(19px, 5.6vw, 28px); }
+.tv-32  { background: #f67c5f; color: #fff; font-size: clamp(19px, 5.6vw, 28px); }
+.tv-64  { background: #f65e3b; color: #fff; font-size: clamp(18px, 5.4vw, 26px); }
+.tv-128 { background: #edcf72; color: #fff; font-size: clamp(16px, 5vw, 24px); }
+.tv-256 { background: #edcc61; color: #fff; font-size: clamp(16px, 5vw, 24px); }
+.tv-512 { background: #edc850; color: #fff; font-size: clamp(16px, 5vw, 24px); }
+.tv-1024{ background: #edc53f; color: #fff; font-size: clamp(14px, 4.6vw, 21px); }
+.tv-2048{ background: #edc22e; color: #fff; font-size: clamp(14px, 4.6vw, 21px); box-shadow: 0 0 18px rgba(237,194,46,.55); }
+.tv-super { background: #3c3a32; color: #fff; font-size: clamp(13px, 4.2vw, 19px); }
+
+/* ---------- 贪吃蛇 / 五子棋 ---------- */
+.canvas-game { position: relative; max-width: 400px; margin: 0 auto; touch-action: none; user-select: none; -webkit-user-select: none; }
+.canvas-game canvas { display: block; width: 100%; height: auto; border-radius: var(--r-md); border: 1px solid var(--line); }
+.g-actions { display: flex; justify-content: center; gap: 10px; margin-top: 12px; }
+.g-actions button {
+  padding: 7px 18px; border-radius: 999px; font-size: 13px; color: var(--text-2);
+  border: 1px solid var(--line); background: var(--panel-in);
+  transition: all .2s var(--ease-out);
+}
+.g-actions button:hover:not(:disabled) { color: var(--text); border-color: rgba(120, 116, 250, .5); }
+.g-actions button:disabled { opacity: .4; cursor: not-allowed; }
+.g-turn { text-align: center; font-size: 13px; color: var(--text-2); min-height: 20px; margin-top: 10px; }
+.g-turn.win { color: var(--ok); font-weight: 600; }
+.g-turn.lose { color: var(--danger); font-weight: 600; }
 
 @media (max-width: 640px) {
   header { padding-left: 13px; padding-right: 13px; }
@@ -619,115 +696,619 @@ if (location.search.includes("debug")) window.addEventListener("load", () => set
   document.body.appendChild(info);
 }, 800));
 
-/* ---------- 游戏面板 ---------- */
+/* ================= 游戏中心 ================= */
 const G_ICON = {
   rock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M6.2 9.2 9 5.4c.5-.7 1.6-.5 1.9.3l.4 1.2c.3.9 1.6.9 2 0l.3-.8c.3-.8 1.4-1 1.9-.3l2.4 3.4c.2.3.3.7.2 1l-.8 6.3c-.1.9-.9 1.5-1.8 1.5H8.5c-.9 0-1.6-.6-1.8-1.5l-.8-5.3c-.1-.4 0-.8.3-1z"/></svg>',
   scissors: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="6" cy="6.5" r="2.6"/><circle cx="6" cy="17.5" r="2.6"/><path d="M20 4 8.2 15.9M14.5 14.5 20 20M8.2 8.1 12 12"/></svg>',
-  paper: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M14 2.5H6.5a2 2 0 0 0-2 2v15a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V8z"/><path d="M14 2.5V8h5.5"/></svg>'
+  paper: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M14 2.5H6.5a2 2 0 0 0-2 2v15a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V8z"/><path d="M14 2.5V8h5.5"/></svg>',
+  t2048: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="3.5"/></svg>',
+  snake: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 17c0-2.2 1.8-4 4-4h8a4 4 0 0 0 0-8H9"/><path d="M7 2.5 4 5l3 2.5"/><circle cx="19.5" cy="16.5" r="1.6" fill="currentColor" stroke="none"/></svg>',
+  gomoku: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 4h16v16H4z" opacity=".0"/><circle cx="12" cy="12" r="9"/><circle cx="9" cy="10" r="2.2" fill="currentColor" stroke="none"/><circle cx="14.5" cy="14" r="2.2" stroke="none" opacity=".45" fill="currentColor"/></svg>',
+  back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5.5 8 12l6.5 6.5"/></svg>'
 };
 const G_CN = { rock: "石头", scissors: "剪刀", paper: "布" };
 const G_BEATS = { rock: "scissors", scissors: "paper", paper: "rock" };
-let gamePanel = null, gameBusy = false;
+let gamePanel = null, gameBusy = false, gameCleanup = null, keyHandler = null;
+let activeGameStart = 0;
 
-$("#gameBtn").addEventListener("click", () => gamePanel ? closeGame() : openGame());
-
-function closeGame() { removeEl(gamePanel); gamePanel = null; }
-
-async function openGame() {
+function glog(game, type, data) {
   if (!USER) return;
+  api(`/v1/games/${USER.user_id}/log`, { method: "POST", body: JSON.stringify({ game, type, data }) }).catch(() => {});
+}
+function ginsight(game) {
+  if (!USER) return;
+  api(`/v1/games/${USER.user_id}/insight`, { method: "POST", body: JSON.stringify({ game }) }).catch(() => {});
+}
+function secs() { return Math.max(1, Math.round((Date.now() - activeGameStart) / 1000)); }
+function stopCleanup() { if (gameCleanup) { try { gameCleanup(); } catch {} gameCleanup = null; } keyHandler = null; }
+
+/* ---------- 框架：列表 ↔ 单个游戏 ---------- */
+const GAMES = [
+  { id: "g2048",  name: "2048",   sub: "滑动合并数字\n冲击 2048",            icon: G_ICON.t2048,  init: initG2048 },
+  { id: "snake",  name: "贪吃蛇", sub: "吃食物变长\n手速与贪心",             icon: G_ICON.snake,  init: initSnake },
+  { id: "gomoku", name: "五子棋", sub: "15 路棋盘\n和 ohmo 真刀真枪对弈",     icon: G_ICON.gomoku, init: initGomoku },
+  { id: "rps",    name: "猜拳",   sub: "5 局 3 胜\nohmo 会学你的套路",        icon: G_ICON.scissors, init: initRps },
+];
+
+$("#gameBtn").addEventListener("click", () => gamePanel ? closeGame() : openGameHub());
+
+function closeGame() { stopCleanup(); removeEl(gamePanel); gamePanel = null; }
+
+function openGameHub(pick) {
+  if (!USER) return;
+  stopCleanup();
   gamePanel = document.createElement("div");
   gamePanel.className = "game-card";
   gamePanel.innerHTML = `
     <div class="g-head">
-      <span class="g-title">石头剪刀布</span><span class="g-sub">5 局 3 胜 · ohmo 会学你的套路</span>
+      <span class="g-title">游戏中心</span><span class="g-sub">玩完 ohmo 会来聊你的打法</span>
       <button class="g-close" aria-label="关闭">✕</button>
     </div>
+    <div class="g-hub">${GAMES.map(g => `
+      <button data-g="${g.id}">${g.icon}<span class="gh-name">${g.name}</span><span class="gh-sub">${g.sub}</span></button>`).join("")}
+    </div>`;
+  stream.parentElement.insertBefore(gamePanel, stream);
+  gamePanel.querySelector(".g-close").addEventListener("click", closeGame);
+  gamePanel.querySelectorAll("[data-g]").forEach(b => b.addEventListener("click", () => openGame(b.dataset.g)));
+  gamePanel.scrollIntoView({ block: "center" });
+  if (pick) openGame(pick);
+}
+
+function openGame(id) {
+  const def = GAMES.find(g => g.id === id);
+  if (!def || !USER) return;
+  stopCleanup();
+  activeGameStart = Date.now();
+  gamePanel.innerHTML = `
+    <div class="g-head">
+      <button class="g-back" aria-label="返回游戏列表">${G_ICON.back}</button>
+      <span class="g-title">${def.name}</span>
+      <button class="g-close" aria-label="关闭">✕</button>
+    </div>
+    <div id="gBody"></div>`;
+  gamePanel.querySelector(".g-close").addEventListener("click", closeGame);
+  gamePanel.querySelector(".g-back").addEventListener("click", () => openGameHub());
+  gamePanel.scrollIntoView({ block: "center" });
+  def.init(gamePanel.querySelector("#gBody"));
+}
+
+/* 通用结束覆盖层：容器需 position:relative */
+function showOverlay(container, title, sub, btnText, onGo) {
+  const ov = document.createElement("div");
+  ov.className = "g-overlay";
+  ov.innerHTML = `<div class="go-title">${title}</div><div class="go-sub">${sub}</div><button>${btnText}</button>`;
+  container.appendChild(ov);
+  ov.querySelector("button").addEventListener("click", onGo);
+}
+
+/* 触摸滑动 → 方向回调 */
+function onSwipe(el, cb) {
+  let sx = 0, sy = 0;
+  el.addEventListener("touchstart", e => { sx = e.touches[0].clientX; sy = e.touches[0].clientY; }, { passive: true });
+  el.addEventListener("touchend", e => {
+    const dx = e.changedTouches[0].clientX - sx, dy = e.changedTouches[0].clientY - sy;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 24) return;
+    cb(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "right" : "left") : (dy > 0 ? "down" : "up"));
+  }, { passive: true });
+}
+
+/* ---------- 2048 ---------- */
+function initG2048(body) {
+  body.innerHTML = `
+    <div class="g-bar"><div class="g-stats">
+      <span>分数<b id="tScore">0</b></span><span>最佳<b id="tBest">0</b></span><span>步数<b id="tMoves">0</b></span>
+    </div></div>
+    <div class="g2048-wrap" id="tWrap">
+      <div class="g2048-grid" id="tGrid"></div>
+    </div>
+    <div class="g-actions"><button id="tNew">新游戏</button></div>
+    <div class="g-turn">方向键 / WASD / 滑动屏幕</div>`;
+
+  const N = 4, WIN = 2048;
+  let grid, score, moves, won, over, startTs, tileId = 0;
+  let best = +(localStorage.getItem("omni_2048_best") || 0);
+  const gridEl = body.querySelector("#tGrid");
+  for (let i = 0; i < N * N; i++) { const c = document.createElement("div"); c.className = "g2048-cell"; gridEl.appendChild(c); }
+
+  const pos = (r, c) => ({ left: `calc(8px + ${c} * ((100% - 40px) / 4 + 8px))`, top: `calc(8px + ${r} * ((100% - 40px) / 4 + 8px))` });
+  function tileClass(v) { return v <= 2048 ? "tv-" + v : "tv-super"; }
+  function makeTile(r, c, v) {
+    const el = document.createElement("div");
+    el.className = "g2048-tile pop " + tileClass(v);
+    const p = pos(r, c); el.style.left = p.left; el.style.top = p.top;
+    el.textContent = v;
+    gridEl.appendChild(el);
+    return { el, r, c, v, id: ++tileId };
+  }
+  function place(t) { const p = pos(t.r, t.c); t.el.style.left = p.left; t.el.style.top = p.top; }
+  function pop(t) { t.el.classList.remove("pop"); void t.el.offsetWidth; t.el.classList.add("pop"); }
+  function setTile(t, v) { t.v = v; t.el.textContent = v; t.el.className = "g2048-tile pop " + tileClass(v); }
+
+  function emptyCells() { const out = []; for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) if (!grid[r][c]) out.push([r, c]); return out; }
+  function addRandom() {
+    const empt = emptyCells(); if (!empt.length) return;
+    const [r, c] = empt[Math.floor(Math.random() * empt.length)];
+    grid[r][c] = makeTile(r, c, Math.random() < 0.9 ? 2 : 4);
+  }
+  function maxTile() { let m = 0; for (const row of grid) for (const t of row) if (t) m = Math.max(m, t.v); return m; }
+  function refreshHud() {
+    body.querySelector("#tScore").textContent = score;
+    body.querySelector("#tMoves").textContent = moves;
+    if (score > best) { best = score; localStorage.setItem("omni_2048_best", best); }
+    body.querySelector("#tBest").textContent = best;
+  }
+  function canMove() {
+    for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) {
+      const t = grid[r][c];
+      if (!t) return true;
+      if (c < N - 1 && grid[r][c + 1] && grid[r][c + 1].v === t.v) return true;
+      if (r < N - 1 && grid[r + 1][c] && grid[r + 1][c].v === t.v) return true;
+    }
+    return false;
+  }
+  function newGame() {
+    gridEl.querySelectorAll(".g2048-tile").forEach(e => e.remove());
+    grid = Array.from({ length: N }, () => Array(N).fill(null));
+    score = 0; moves = 0; won = false; over = false; startTs = Date.now();
+    body.querySelector("#tOver")?.remove();
+    addRandom(); addRandom(); refreshHud();
+    glog("g2048", "start", {});
+  }
+  function endGame(win) {
+    over = true;
+    const rec = { score, max_tile: maxTile(), moves, duration_s: secs(), result: win ? "win" : "over" };
+    glog("g2048", "end", rec); ginsight("g2048");
+    showOverlay(document.getElementById("tWrap"),
+      win ? "达成 2048！" : "没地方动了",
+      `分数 ${score} · 最大方块 ${rec.max_tile} · ${moves} 步`,
+      win ? "继续挑战" : "再来一局",
+      () => { document.getElementById("tOver")?.remove(); if (win) { over = false; } else newGame(); });
+    const wrap = body.querySelector("#tWrap");
+    const ov = wrap.querySelector(".g-overlay"); if (ov) ov.id = "tOver";
+  }
+  function move(dir) {
+    if (over) return;
+    const dr = { up: -1, down: 1, left: 0, right: 0 }[dir];
+    const dc = { up: 0, down: 0, left: -1, right: 1 }[dir];
+    const order = [];
+    for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) if (grid[r][c]) order.push(grid[r][c]);
+    order.sort((a, b) => dr ? (a.r - b.r) * dr : (a.c - b.c) * dc);
+    let moved = false, gained = 0;
+    const merged = new Set();
+    for (const t of order) {
+      let r = t.r, c = t.c;
+      while (true) {
+        const nr = r + dr, nc = c + dc;
+        if (nr < 0 || nr >= N || nc < 0 || nc >= N) break;
+        const nxt = grid[nr][nc];
+        if (!nxt) { r = nr; c = nc; continue; }
+        if (nxt.v === t.v && !merged.has(nxt.id)) { // 合并
+          grid[t.r][t.c] = null;
+          grid[nr][nc] = t;
+          t.r = nr; t.c = nc; place(t);
+          nxt.el.remove();
+          setTile(t, t.v * 2); merged.add(t.id);
+          score += t.v; gained += t.v; moved = true;
+          if (t.v >= WIN && !won) { won = true; glog("g2048", "event", { reach: WIN }); setTimeout(() => endGame(true), 200); }
+          break;
+        }
+        break;
+      }
+      if (r !== t.r || c !== t.c) {
+        grid[t.r][t.c] = null; t.r = r; t.c = c; grid[r][c] = t; place(t); moved = true;
+      }
+    }
+    if (!moved) return;
+    moves++; addRandom(); refreshHud();
+    glog("g2048", "move", { dir, gained, score });
+    if (!canMove()) setTimeout(() => endGame(false), 250);
+  }
+
+  keyHandler = (e) => {
+    const map = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right",
+      w: "up", s: "down", a: "left", d: "right", W: "up", S: "down", A: "left", D: "right" };
+    if (map[e.key]) move(map[e.key]);
+  };
+  onSwipe(body.querySelector("#tWrap"), move);
+  body.querySelector("#tNew").addEventListener("click", newGame);
+  newGame();
+  gameCleanup = () => { keyHandler = null; };
+}
+
+/* ---------- 贪吃蛇 ---------- */
+function initSnake(body) {
+  body.innerHTML = `
+    <div class="g-bar"><div class="g-stats">
+      <span>分数<b id="sScore">0</b></span><span>长度<b id="sLen">3</b></span><span>速度<b id="sSpd">1</b></span>
+    </div></div>
+    <div class="canvas-game" id="sWrap"><canvas id="sCv"></canvas></div>
+    <div class="g-turn">方向键 / WASD / 滑动 · 空格暂停</div>`;
+
+  const N = 21;
+  const cv = body.querySelector("#sCv"), ctx = cv.getContext("2d");
+  let snake, dir, queue, food, score, speed, level, timer, paused, over, startTs, lenMax, dpr;
+
+  function cssSize() { return Math.min(body.querySelector("#sWrap").clientWidth || 360, 400); }
+  function setupCanvas() {
+    dpr = window.devicePixelRatio || 1;
+    const px = cssSize();
+    cv.width = px * dpr; cv.height = px * dpr;
+    cv.style.height = px + "px";
+    draw();
+  }
+  function cell() { return cv.width / N; }
+  function newFood() {
+    while (true) {
+      const f = { x: Math.floor(Math.random() * N), y: Math.floor(Math.random() * N) };
+      if (!snake.some(s => s.x === f.x && s.y === f.y)) return f;
+    }
+  }
+  function theme() { return document.documentElement.dataset.theme; }
+  function draw() {
+    const cs = cell();
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    const dark = theme() === "dark";
+    ctx.fillStyle = dark ? "#141922" : "#f7f8fa";
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    // 食物
+    ctx.beginPath();
+    ctx.arc((food.x + .5) * cs, (food.y + .5) * cs, cs * .32, 0, 7);
+    ctx.fillStyle = "#f0625d";
+    ctx.shadowColor = "#f0625d"; ctx.shadowBlur = cs * .5;
+    ctx.fill(); ctx.shadowBlur = 0;
+    // 蛇
+    snake.forEach((s, i) => {
+      const t = i / snake.length;
+      ctx.fillStyle = i === 0 ? "#7c6cf8" : `rgba(122, 118, 250, ${0.92 - t * 0.5})`;
+      const pad = cs * .08, r = cs * .26;
+      const x = s.x * cs + pad, y = s.y * cs + pad, w = cs - pad * 2;
+      ctx.beginPath();
+      ctx.roundRect ? ctx.roundRect(x, y, w, w, r) : ctx.rect(x, y, w, w);
+      ctx.fill();
+    });
+  }
+  function hud() {
+    body.querySelector("#sScore").textContent = score;
+    body.querySelector("#sLen").textContent = snake.length;
+    body.querySelector("#sSpd").textContent = level;
+  }
+  function setTimer() { clearInterval(timer); timer = setInterval(tick, speed); }
+  function tick() {
+    if (paused || over) return;
+    if (queue.length) dir = queue.shift();
+    const h = { x: snake[0].x + dir.x, y: snake[0].y + dir.y };
+    if (h.x < 0 || h.x >= N || h.y < 0 || h.y >= N || snake.some(s => s.x === h.x && s.y === h.y)) {
+      return gameOver(h.x < 0 || h.x >= N || h.y < 0 || h.y >= N ? "wall" : "self");
+    }
+    snake.unshift(h);
+    if (h.x === food.x && h.y === food.y) {
+      score++; lenMax = Math.max(lenMax, snake.length);
+      if (score % 3 === 0 && speed > 70) { speed -= 8; level++; setTimer(); }
+      food = newFood();
+      hud(); glog("snake", "event", { eat: score, len: snake.length });
+    } else snake.pop();
+    draw();
+  }
+  function gameOver(cause) {
+    over = true; clearInterval(timer);
+    const rec = { score, len_max: lenMax, death: cause, duration_s: secs() };
+    glog("snake", "end", rec); ginsight("snake");
+    showOverlay(body.querySelector("#sWrap"), cause === "wall" ? "撞墙了" : "咬到自己了",
+      `分数 ${score} · 长度 ${lenMax} · 撑了 ${secs()} 秒`, "再来一局", start);
+  }
+  function start() {
+    clearInterval(timer);
+    body.querySelector("#sWrap .g-overlay")?.remove();
+    snake = [{ x: 10, y: 10 }, { x: 10, y: 11 }, { x: 10, y: 12 }];
+    dir = { x: 0, y: -1 }; queue = []; score = 0; speed = 140; level = 1;
+    paused = false; over = false; startTs = Date.now(); lenMax = 3;
+    food = newFood(); hud(); setupCanvas(); setTimer();
+    glog("snake", "start", { size: N });
+  }
+  function pushDir(nd) {
+    const cur = queue.length ? queue[queue.length - 1] : dir;
+    if (nd.x === -cur.x && nd.y === -cur.y) return; // 不许 180° 掉头
+    if (nd.x === cur.x && nd.y === cur.y) return;
+    if (queue.length < 3) queue.push(nd);
+  }
+  const DIRS = { ArrowUp: { x: 0, y: -1 }, ArrowDown: { x: 0, y: 1 }, ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 },
+    w: { x: 0, y: -1 }, s: { x: 0, y: 1 }, a: { x: -1, y: 0 }, d: { x: 1, y: 0 },
+    W: { x: 0, y: -1 }, S: { x: 0, y: 1 }, A: { x: -1, y: 0 }, D: { x: 1, y: 0 } };
+  keyHandler = (e) => {
+    if (DIRS[e.key]) pushDir(DIRS[e.key]);
+    else if (e.key === " ") { paused = !paused; }
+  };
+  onSwipe(body.querySelector("#sWrap"), d => pushDir(
+    { up: { x: 0, y: -1 }, down: { x: 0, y: 1 }, left: { x: -1, y: 0 }, right: { x: 1, y: 0 } }[d]));
+  window.addEventListener("resize", setupCanvas);
+  start();
+  gameCleanup = () => { clearInterval(timer); keyHandler = null; window.removeEventListener("resize", setupCanvas); };
+}
+
+/* ---------- 五子棋 ---------- */
+function initGomoku(body) {
+  body.innerHTML = `
+    <div class="g-bar"><div class="g-stats">
+      <span>回合<b id="wRound">1</b></span><span>你上一步想了<b id="wThink">-</b></span><span>悔棋<b id="wUndoN">0</b></span>
+    </div></div>
+    <div class="canvas-game" id="wWrap"><canvas id="wCv"></canvas></div>
+    <div class="g-turn" id="wTurn">你执黑先行 · 点击交叉点落子</div>
+    <div class="g-actions"><button id="wUndo">悔棋</button><button id="wNew">重新开始</button></div>`;
+
+  const N = 15, USER_S = 1, AI_S = 2;
+  const cv = body.querySelector("#wCv"), ctx = cv.getContext("2d");
+  let board, history, userTurn, over, thinkStart, thinkTimes, undoCount, aiTimer, dpr, hover;
+
+  function setupCanvas() {
+    dpr = window.devicePixelRatio || 1;
+    const px = Math.min(body.querySelector("#wWrap").clientWidth || 360, 400);
+    cv.width = px * dpr; cv.height = px * dpr; cv.style.height = px + "px";
+    draw();
+  }
+  function geom() {
+    const W = cv.width, m = W / (N + 1), cs = (W - 2 * m) / (N - 1);
+    return { W, m, cs };
+  }
+  function theme() { return document.documentElement.dataset.theme; }
+  function draw() {
+    const { W, m, cs } = geom(), dark = theme() === "dark";
+    ctx.clearRect(0, 0, W, W);
+    ctx.fillStyle = dark ? "#232936" : "#e8c48a";
+    ctx.fillRect(0, 0, W, W);
+    ctx.strokeStyle = dark ? "rgba(255,255,255,.28)" : "rgba(90,60,25,.5)";
+    ctx.lineWidth = Math.max(1, dpr * .8);
+    for (let i = 0; i < N; i++) {
+      ctx.beginPath(); ctx.moveTo(m, m + i * cs); ctx.lineTo(W - m, m + i * cs); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(m + i * cs, m); ctx.lineTo(m + i * cs, W - m); ctx.stroke();
+    }
+    for (const [sx, sy] of [[7, 7], [3, 3], [11, 11], [3, 11], [11, 3]]) {
+      ctx.beginPath(); ctx.arc(m + sx * cs, m + sy * cs, cs * .09, 0, 7);
+      ctx.fillStyle = dark ? "rgba(255,255,255,.4)" : "rgba(90,60,25,.6)"; ctx.fill();
+    }
+    const stone = (x, y, side, alpha) => {
+      const cx = m + x * cs, cy = m + y * cs, r = cs * .44;
+      const g = ctx.createRadialGradient(cx - r * .35, cy - r * .35, r * .15, cx, cy, r);
+      if (side === USER_S) { g.addColorStop(0, "#4a4f58"); g.addColorStop(1, "#14161a"); }
+      else { g.addColorStop(0, "#ffffff"); g.addColorStop(1, "#c9cdd4"); }
+      ctx.globalAlpha = alpha ?? 1;
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, 7); ctx.fillStyle = g; ctx.fill();
+      ctx.globalAlpha = 1;
+    };
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) if (board[y * N + x]) stone(x, y, board[y * N + x]);
+    if (hover && userTurn && !over && !board[hover.y * N + hover.x]) stone(hover.x, hover.y, USER_S, .35);
+    if (history.length) {
+      const last = history[history.length - 1];
+      ctx.beginPath();
+      ctx.arc(geom().m + last.x * geom().cs, geom().m + last.y * geom().cs, geom().cs * .12, 0, 7);
+      ctx.fillStyle = "#f0625d"; ctx.fill();
+    }
+  }
+  function turnMsg(text, cls) {
+    const el = body.querySelector("#wTurn");
+    el.textContent = text; el.className = "g-turn" + (cls ? " " + cls : "");
+  }
+  function hud() {
+    body.querySelector("#wRound").textContent = history.filter(h => h.side === "user").length + 1;
+    body.querySelector("#wUndoN").textContent = undoCount;
+    const avg = thinkTimes.length ? Math.round(thinkTimes.reduce((a, b) => a + b) / thinkTimes.length / 100) / 10 : null;
+    body.querySelector("#wThink").textContent = avg ? avg + "s" : "-";
+  }
+  function newGame() {
+    clearTimeout(aiTimer);
+    body.querySelector("#wWrap .g-overlay")?.remove();
+    board = new Int8Array(N * N); history = []; userTurn = true; over = false;
+    thinkStart = Date.now(); thinkTimes = []; undoCount = 0; hover = null;
+    hud(); draw(); setupCanvas();
+    turnMsg("你执黑先行 · 点击交叉点落子");
+    glog("gomoku", "start", { size: N });
+  }
+  function checkWin(x, y) {
+    const s = board[y * N + x];
+    for (const [dx, dy] of [[1, 0], [0, 1], [1, 1], [1, -1]]) {
+      let cnt = 1;
+      for (const sign of [1, -1]) {
+        let nx = x + dx * sign, ny = y + dy * sign;
+        while (nx >= 0 && nx < N && ny >= 0 && ny < N && board[ny * N + nx] === s) { cnt++; nx += dx * sign; ny += dy * sign; }
+      }
+      if (cnt >= 5) return true;
+    }
+    return false;
+  }
+  // 点评分：四个方向上，假设 side 落此点后的连子与端头开放性
+  function pointScore(x, y, side) {
+    let total = 0;
+    for (const [dx, dy] of [[1, 0], [0, 1], [1, 1], [1, -1]]) {
+      let cnt = 1, openEnds = 0;
+      for (const sign of [1, -1]) {
+        let nx = x + dx * sign, ny = y + dy * sign;
+        while (nx >= 0 && nx < N && ny >= 0 && ny < N && board[ny * N + nx] === side) { cnt++; nx += dx * sign; ny += dy * sign; }
+        if (nx >= 0 && nx < N && ny >= 0 && ny < N && board[ny * N + nx] === 0) openEnds++;
+      }
+      if (cnt >= 5) total += 1e7;
+      else if (cnt === 4) total += openEnds === 2 ? 1e6 : openEnds === 1 ? 12e4 : 0;
+      else if (cnt === 3) total += openEnds === 2 ? 5e4 : openEnds === 1 ? 8e3 : 0;
+      else if (cnt === 2) total += openEnds === 2 ? 2600 : openEnds === 1 ? 400 : 0;
+      else total += openEnds * 30;
+    }
+    return total;
+  }
+  function candidates() {
+    const set = new Set();
+    let has = false;
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) if (board[y * N + x]) {
+      has = true;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+        const nx = x + dx, ny = y + dy;
+        if (nx >= 0 && nx < N && ny >= 0 && ny < N && !board[ny * N + nx]) set.add(ny * N + nx);
+      }
+    }
+    if (!has) return [7 * N + 7];
+    return [...set];
+  }
+  function aiMove() {
+    if (over) return;
+    let best = -1, bestScore = -1;
+    for (const idx of candidates()) {
+      const x = idx % N, y = Math.floor(idx / N);
+      const s = pointScore(x, y, AI_S) * 1.08 + pointScore(x, y, USER_S);
+      const jitter = Math.random() * 50;  // 同分微随机，避免每局一模一样
+      if (s + jitter > bestScore) { bestScore = s + jitter; best = idx; }
+    }
+    const x = best % N, y = Math.floor(best / N);
+    board[y * N + x] = AI_S; history.push({ side: "ai", x, y });
+    glog("gomoku", "move", { side: "ai", x, y });
+    draw(); hud();
+    if (checkWin(x, y)) return endGame("ai");
+    if (history.length >= N * N) return endGame("draw");
+    userTurn = true; thinkStart = Date.now();
+    turnMsg("轮到你了 · 你执黑");
+  }
+  function place(x, y) {
+    if (over || !userTurn || board[y * N + x]) return;
+    const think = Date.now() - thinkStart;
+    thinkTimes.push(think);
+    board[y * N + x] = USER_S; history.push({ side: "user", x, y, think_ms: think });
+    glog("gomoku", "move", { side: "user", x, y, think_ms: think });
+    draw(); hud();
+    if (checkWin(x, y)) return endGame("user");
+    if (history.length >= N * N) return endGame("draw");
+    userTurn = false;
+    turnMsg("ohmo 思考中…");
+    aiTimer = setTimeout(aiMove, 350 + Math.random() * 450);
+  }
+  function undo() {
+    if (over || userTurn || history.length < 2) {
+      if (over || history.length < 2) return;
+    }
+    // 撤销 AI 一步 + 用户一步（仅在轮到用户时允许）
+    if (!userTurn) return;
+    let popped = 0;
+    while (history.length && popped < 2) {
+      const last = history.pop();
+      board[last.y * N + last.x] = 0;
+      if (last.side === "user") { thinkTimes.pop(); popped++; }
+    }
+    undoCount++;
+    glog("gomoku", "event", { undo: true, undo_count: undoCount });
+    draw(); hud();
+    turnMsg("已悔棋 · 重新想想？");
+  }
+  function endGame(winner) {
+    over = true; clearTimeout(aiTimer);
+    const avg = thinkTimes.length ? Math.round(thinkTimes.reduce((a, b) => a + b) / thinkTimes.length) : 0;
+    const rec = { winner, moves: history.length, think_ms_avg: avg, undo_count: undoCount, duration_s: secs() };
+    glog("gomoku", "end", rec); ginsight("gomoku");
+    turnMsg(winner === "user" ? "你赢了！" : winner === "ai" ? "ohmo 赢了" : "平局",
+      winner === "user" ? "win" : winner === "ai" ? "lose" : "");
+    showOverlay(body.querySelector("#wWrap"),
+      winner === "user" ? "五连！你赢了" : winner === "ai" ? "ohmo 五连，它赢了" : "棋盘下满了，平局",
+      `共 ${rec.moves} 步 · 平均每步 ${(avg / 1000).toFixed(1)}s${undoCount ? ` · 悔棋 ${undoCount} 次` : ""}`,
+      "再来一局", newGame);
+  }
+  function evtCell(e) {
+    const rect = cv.getBoundingClientRect();
+    const scale = cv.width / rect.width;
+    const { m, cs } = geom();
+    const px = (e.clientX - rect.left) * scale, py = (e.clientY - rect.top) * scale;
+    const x = Math.round((px - m) / cs), y = Math.round((py - m) / cs);
+    if (x < 0 || x >= N || y < 0 || y >= N) return null;
+    const dx = px - (m + x * cs), dy = py - (m + y * cs);
+    return (dx * dx + dy * dy) <= (cs * .48) ** 2 ? { x, y } : null;
+  }
+  cv.addEventListener("click", e => { const p = evtCell(e); if (p) place(p.x, p.y); });
+  cv.addEventListener("mousemove", e => {
+    const p = evtCell(e);
+    if ((p?.x !== hover?.x) || (p?.y !== hover?.y)) { hover = p; draw(); }
+  });
+  cv.addEventListener("mouseleave", () => { hover = null; draw(); });
+  body.querySelector("#wUndo").addEventListener("click", undo);
+  body.querySelector("#wNew").addEventListener("click", newGame);
+  window.addEventListener("resize", setupCanvas);
+  newGame();
+  gameCleanup = () => { clearTimeout(aiTimer); keyHandler = null; window.removeEventListener("resize", setupCanvas); };
+}
+
+/* ---------- 猜拳（保留 · 打开自动开局，根治 409） ---------- */
+function initRps(body) {
+  body.innerHTML = `
     <div class="g-score">
       <div class="g-side you"><b id="gYou">0</b><span>你</span></div>
       <div class="g-round" id="gRound">第 1 局</div>
       <div class="g-side ohmo"><b id="gAi">0</b><span>ohmo</span></div>
     </div>
-    <div class="g-result" id="gResult">出拳吧，我看着你呢</div>
+    <div class="g-result" id="gResult">正在开局…</div>
     <div class="g-choices">
       <button class="g-btn" data-mv="rock">${G_ICON.rock}<span>石头</span></button>
       <button class="g-btn" data-mv="scissors">${G_ICON.scissors}<span>剪刀</span></button>
       <button class="g-btn" data-mv="paper">${G_ICON.paper}<span>布</span></button>
     </div>
     <div class="g-history" id="gHist"></div>
-    <button class="g-again" id="gAgain">再来一局</button>`;
-  stream.parentElement.insertBefore(gamePanel, stream);
-  gamePanel.querySelector(".g-close").addEventListener("click", closeGame);
-  gamePanel.querySelectorAll(".g-btn").forEach((b) =>
-    b.addEventListener("click", () => gameMove(b.dataset.mv)));
-  gamePanel.querySelector("#gAgain").addEventListener("click", () => {
-    gamePanel.querySelector("#gAgain").classList.remove("show");
-    gameReset();
-  });
-  gamePanel.scrollIntoView({ block: "center" });
-  try {
-    const st = await api(`/v1/games/rps/${USER.user_id}/state`);
-    if (st.active && !st.finished) {
-      $("#gYou").textContent = st.user_score; $("#gAi").textContent = st.ai_score;
-      $("#gRound").textContent = `第 ${st.round} 局`;
-      $("#gResult").textContent = "（恢复进行中的对局）继续出拳";
-    }
-  } catch { /* 新对局即可 */ }
-}
+    <div class="g-actions"><button id="gAgain">再来一局</button></div>`;
 
-async function gameReset() {
-  try {
-    await api(`/v1/games/rps/${USER.user_id}/start`);
-    $("#gYou").textContent = "0"; $("#gAi").textContent = "0";
-    $("#gRound").textContent = "第 1 局";
-    $("#gHist").innerHTML = "";
-    const r = $("#gResult"); r.className = "g-result"; r.textContent = "新的一局，出拳吧";
-  } catch (e) { showErr(`开局失败：${e.message}`); }
-}
+  body.querySelectorAll(".g-btn").forEach(b => b.addEventListener("click", () => gameMove(b.dataset.mv)));
+  body.querySelector("#gAgain").addEventListener("click", gameReset);
 
-async function gameMove(mv) {
-  if (gameBusy || !USER || !gamePanel) return;
-  gameBusy = true;
-  gamePanel.querySelectorAll(".g-btn").forEach((b) => b.disabled = true);
-  const resEl = $("#gResult");
-  resEl.className = "g-result"; resEl.textContent = "ohmo 出拳中…";
-  try {
-    const r = await api(`/v1/games/rps/${USER.user_id}/move`, {
-      method: "POST", body: JSON.stringify({ choice: mv })
-    });
-    if (!gamePanel) return;  // 面板在请求期间被关闭
-    $("#gYou").textContent = r.user_score; $("#gAi").textContent = r.ai_score;
-    const verdict = r.result === "user_win" ? "这局你赢了"
-      : r.result === "ai_win" ? "这局 ohmo 赢了" : "平局";
-    resEl.textContent = `你出${G_CN[r.user_choice]} · ohmo 出${G_CN[r.ai_choice]} —— ${verdict}`;
-    resEl.classList.add(r.result === "user_win" ? "win" : r.result === "ai_win" ? "lose" : "draw");
-    const dot = document.createElement("span");
-    dot.className = "g-dot " + (r.result === "user_win" ? "win" : r.result === "ai_win" ? "lose" : "draw");
-    $("#gHist").appendChild(dot);
-    if (r.finished) {
-      const you = r.user_score > r.ai_score;
-      $("#gRound").textContent = "终局";
-      resEl.textContent = you ? `🎉 ${r.user_score}:${r.ai_score} 你赢了！等 ohmo 说点什么…`
-        : r.user_score < r.ai_score ? `${r.user_score}:${r.ai_score} ohmo 赢了，等它嘚瑟两句…`
-        : `${r.user_score}:${r.ai_score} 平局，势均力敌`;
-      $("#gAgain").classList.add("show");
-    } else {
-      $("#gRound").textContent = `第 ${r.round} 局`;
-    }
-  } catch (e) {
-    if (!gamePanel) return;
-    const msg = String(e.message || e);
-    // 服务重启等原因导致对局丢失（409）→ 自动重开，不让玩家卡死
-    if (msg.includes("没有进行中的对局")) {
-      resEl.textContent = "对局已失效，自动重开…";
-      setTimeout(() => { if (gamePanel) gameReset(); }, 600);
-    } else {
-      resEl.textContent = `出拳失败：${msg}`;
-    }
-  } finally {
-    gameBusy = false;
-    if (gamePanel) gamePanel.querySelectorAll(".g-btn").forEach((b) => b.disabled = false);
+  async function gameReset() {
+    body.querySelector("#gAgain").style.display = "none";
+    body.querySelector("#gYou").textContent = "0";
+    body.querySelector("#gAi").textContent = "0";
+    body.querySelector("#gRound").textContent = "第 1 局";
+    body.querySelector("#gHist").innerHTML = "";
+    const r = body.querySelector("#gResult"); r.className = "g-result"; r.textContent = "出拳吧，我看着你呢";
+    try { await api(`/v1/games/rps/${USER.user_id}/start`, { method: "POST" }); }
+    catch (e) { r.textContent = `开局失败：${e.message}`; }
   }
+  async function gameMove(mv) {
+    if (gameBusy) return;
+    gameBusy = true;
+    body.querySelectorAll(".g-btn").forEach(b => b.disabled = true);
+    const resEl = body.querySelector("#gResult");
+    resEl.className = "g-result"; resEl.textContent = "ohmo 出拳中…";
+    try {
+      const r = await api(`/v1/games/rps/${USER.user_id}/move`, {
+        method: "POST", body: JSON.stringify({ choice: mv })
+      });
+      body.querySelector("#gYou").textContent = r.user_score;
+      body.querySelector("#gAi").textContent = r.ai_score;
+      const verdict = r.result === "user_win" ? "这局你赢了"
+        : r.result === "ai_win" ? "这局 ohmo 赢了" : "平局";
+      resEl.textContent = `你出${G_CN[r.user_choice]} · ohmo 出${G_CN[r.ai_choice]} —— ${verdict}`;
+      resEl.classList.add(r.result === "user_win" ? "win" : r.result === "ai_win" ? "lose" : "draw");
+      const dot = document.createElement("span");
+      dot.className = "g-dot " + (r.result === "user_win" ? "win" : r.result === "ai_win" ? "lose" : "draw");
+      body.querySelector("#gHist").appendChild(dot);
+      if (r.finished) {
+        body.querySelector("#gRound").textContent = "终局";
+        const you = r.user_score > r.ai_score;
+        resEl.textContent = you ? `🎉 ${r.user_score}:${r.ai_score} 你赢了！等 ohmo 说点什么…`
+          : r.user_score < r.ai_score ? `${r.user_score}:${r.ai_score} ohmo 赢了，等它嘚瑟两句…`
+          : `${r.user_score}:${r.ai_score} 平局，势均力敌`;
+        body.querySelector("#gAgain").style.display = "block";
+      } else {
+        body.querySelector("#gRound").textContent = `第 ${r.round} 局`;
+      }
+    } catch (e) {
+      const msg = String(e.message || e);
+      if (msg.includes("没有进行中的对局") || msg.includes("已结束")) gameReset();
+      else resEl.textContent = `出拳失败：${msg}`;
+    } finally {
+      gameBusy = false;
+      body.querySelectorAll(".g-btn").forEach(b => b.disabled = false);
+    }
+  }
+  gameReset();
+  gameCleanup = () => {};
 }
+
+/* 全局键盘路由：游戏面板打开且焦点不在输入框时生效 */
+document.addEventListener("keydown", (e) => {
+  if (!gamePanel || !keyHandler) return;
+  if (document.activeElement === input) return;
+  if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " "].includes(e.key)) e.preventDefault();
+  keyHandler(e);
+});
+
+
 
 /* ---------- 启动 ---------- */
 (async function boot() {
@@ -757,7 +1338,8 @@ async function gameMove(mv) {
     emptyState(true);
   }
   input.focus();
-  if (location.search.includes("game=1")) openGame();
+  const gm = new URLSearchParams(location.search).get("game");
+  if (gm) openGameHub(gm);
 })();
 
 function emptyState(offline = false) {

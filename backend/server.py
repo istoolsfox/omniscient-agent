@@ -79,6 +79,18 @@ class RpsMove(BaseModel):
     choice: str = Field(..., pattern="^(rock|scissors|paper)$")
 
 
+class GameEvent(BaseModel):
+    """通用游戏事件（同上，必须模块级）。"""
+
+    game: str = Field(..., max_length=24)
+    type: str = Field(..., max_length=16)
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+class GameInsightReq(BaseModel):
+    game: str = Field(..., max_length=24)
+
+
 app: FastAPI | None = None
 service: MultiUserChatService | None = None
 
@@ -266,6 +278,67 @@ def build_app() -> FastAPI:
             if record:
                 threading.Thread(target=_insight_job, args=(user, record), daemon=True).start()
         return result
+
+    # ---------- 通用游戏事件（游戏中心：2048/贪吃蛇/五子棋…） ----------
+
+    @app.post("/v1/games/{user_id}/log")
+    def game_log(user_id: str, payload: GameEvent, _: None = Depends(_auth)) -> dict[str, Any]:
+        """游戏节点全量落盘（白名单校验，防穿越/防垃圾数据）。"""
+        try:
+            user = get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        from games.store import append_event, validate
+
+        try:
+            validate(payload.game, payload.type, payload.data)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        record = append_event(user.home, payload.game, payload.type, payload.data)
+        return {"ok": True, "ts": record["ts"]}
+
+    def _game_insight_job(user, game: str) -> None:
+        """通用终局洞察：读最近 end 记录 → LLM → 落盘 + outbox。"""
+        try:
+            import proactive
+            from games.insight import generate_game_insight
+            from games.store import append_event, last_end_record
+            from users import user_lock
+
+            key = getenv("DEEPSEEK_API_KEY")
+            if not key:
+                return
+            record = last_end_record(user.home, game)
+            if not record:
+                return
+            persona = proactive.read_persona(user.home)
+            text = generate_game_insight(game, record, persona, key)
+            if not text:
+                return
+            with user_lock(user):
+                append_event(user.home, game, "insight", {"match_note": text})
+                proactive.append_outbox(user.home, "game_insight", text)
+        except Exception:
+            pass  # 洞察是彩蛋，失败静默
+
+    @app.post("/v1/games/{user_id}/insight")
+    def game_insight(user_id: str, payload: GameInsightReq, _: None = Depends(_auth)) -> dict[str, Any]:
+        try:
+            user = get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        from games.store import ALLOWED_GAMES
+
+        if payload.game not in ALLOWED_GAMES:
+            raise HTTPException(status_code=400, detail=f"未知游戏: {payload.game}")
+        threading.Thread(
+            target=_game_insight_job, args=(user, payload.game), daemon=True
+        ).start()
+        return {"ok": True, "queued": True}
 
     web_index = Path(__file__).resolve().parent / "web" / "index.html"
 
