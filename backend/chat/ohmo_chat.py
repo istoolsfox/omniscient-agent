@@ -32,6 +32,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -41,6 +42,7 @@ for _p in (_BACKEND_DIR, _CHAT_DIR):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import proactive  # noqa: E402
 from config import getenv, ohmo_bin, require_env  # noqa: E402
 from decider import ReplyDecider  # noqa: E402
 from users import User, append_session_log, ensure_user, user_env, user_lock  # noqa: E402
@@ -48,6 +50,7 @@ from users import User, append_session_log, ensure_user, user_env, user_lock  # 
 PROFILE = getenv("OHMO_PROFILE", "deepseek")
 NUDGE_MIN_INTERVAL = float(getenv("NUDGE_MIN_INTERVAL", "40"))
 RECENT_CAP = 60  # 决策上下文上限，防止长会话无限增长
+PROACTIVE_POLL_SECONDS = float(getenv("PROACTIVE_POLL_SECONDS", "20"))
 
 
 def _ohmo_path() -> str:
@@ -100,6 +103,42 @@ def _push(recent: list[dict[str, str]], entry: dict[str, str]) -> list[dict[str,
     return recent[-RECENT_CAP:]
 
 
+class ProactiveListener:
+    """后台线程轮询主动消息 outbox，到达时打印到终端。
+
+    CLI 的 input() 是阻塞的，线程直接打印会打断输入行——这是 dev CLI
+    可接受的体验；Web 界面接入后走 HTTP 轮询，不再需要这个类。
+    线程为 daemon，进程退出时自动结束。
+    """
+
+    def __init__(self, user: User) -> None:
+        self._home = user.home
+        self._offset = 0
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._poll_loop, daemon=True)
+        # 启动前先跳过历史消息，只接收本次会话期间新产生的
+        _, self._offset = proactive.read_outbox(self._home)
+
+    def _poll_loop(self) -> None:
+        while not self._stop.wait(PROACTIVE_POLL_SECONDS):
+            try:
+                rows, total = proactive.read_outbox(self._home, self._offset)
+                for row in rows:
+                    print(
+                        f"\nAI（主动）> {row.get('content', '')}\n",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    print("你 > ", file=sys.stderr, flush=True)
+                if total > 0:
+                    self._offset = max(self._offset, total)
+            except Exception:
+                continue  # 轮询失败静默重试
+
+    def start(self) -> None:
+        self._thread.start()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="个人全知Agent 类人对话入口")
     parser.add_argument(
@@ -139,6 +178,9 @@ def main(argv: list[str] | None = None) -> int:
     session_started = False
 
     print(f"个人全知Agent [user: {user.user_id}] —— 类人对话模式（直接说，我在听；输入 /quit 退出）\n")
+
+    # 主动性关怀：后台线程接收调度器推送的问候消息（backend/proactive.py）
+    ProactiveListener(user).start()
 
     while True:
         try:

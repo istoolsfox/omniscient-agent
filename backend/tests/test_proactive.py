@@ -1,0 +1,229 @@
+"""主动性关怀调度器测试：假时钟 + 假生成器，不依赖网络。"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+
+_BACKEND_DIR = str(Path(__file__).resolve().parent.parent)  # backend/
+if _BACKEND_DIR not in sys.path:
+    sys.path.insert(0, _BACKEND_DIR)
+
+import users  # noqa: E402
+
+
+def _dt(*args) -> datetime:
+    return datetime(*args)
+
+
+class ProactiveTestCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.tmp.name)
+        users.OMNISCIENT_ROOT = cls.root
+        users.REGISTRY_PATH = cls.root / "users.json"
+        os.environ["DEEPSEEK_API_KEY"] = "sk-test"
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.tmp.cleanup()
+
+    # ---------- pick_trigger 纯逻辑 ----------
+
+    def test_lunch_window_triggers(self) -> None:
+        import proactive
+
+        state = proactive.ProactiveState()
+        self.assertEqual(proactive.pick_trigger(_dt(2026, 8, 24, 12, 0), state, 0.0), "lunch")
+
+    def test_night_rest_priority_over_others(self) -> None:
+        import proactive
+
+        # 22:30 同时落在 night_rest 窗口，且优先级最高
+        state = proactive.ProactiveState()
+        self.assertEqual(
+            proactive.pick_trigger(_dt(2026, 8, 24, 22, 30), state, 0.0), "night_rest"
+        )
+
+    def test_quiet_hours_silent(self) -> None:
+        import proactive
+
+        state = proactive.ProactiveState()
+        self.assertIsNone(proactive.pick_trigger(_dt(2026, 8, 24, 2, 0), state, 0.0))
+        self.assertIsNone(proactive.pick_trigger(_dt(2026, 8, 24, 23, 50), state, 0.0))
+
+    def test_outside_all_windows_no_trigger(self) -> None:
+        import proactive
+
+        state = proactive.ProactiveState()
+        # 10:00 不在任何窗口、无历史活动 → 沉默
+        self.assertIsNone(proactive.pick_trigger(_dt(2026, 8, 24, 10, 0), state, 0.0))
+
+    def test_active_conversation_not_interrupted(self) -> None:
+        import proactive
+
+        state = proactive.ProactiveState()
+        now = _dt(2026, 8, 24, 12, 0)
+        five_min_ago = now.timestamp() - 300
+        self.assertIsNone(proactive.pick_trigger(now, state, five_min_ago))
+
+    def test_min_interval_throttle(self) -> None:
+        import proactive
+
+        now = _dt(2026, 8, 24, 18, 30)  # dinner 窗口
+        state = proactive.ProactiveState(date="2026-08-24", last_sent_ts=now.timestamp() - 3600)
+        # 1 小时前刚发过 → 节流沉默
+        self.assertIsNone(proactive.pick_trigger(now, state, 0.0))
+        # 4 小时前发的 → 允许
+        state.last_sent_ts = now.timestamp() - 4 * 3600
+        self.assertEqual(proactive.pick_trigger(now, state, 0.0), "dinner")
+
+    def test_daily_cap(self) -> None:
+        import proactive
+
+        now = _dt(2026, 8, 24, 18, 30)
+        state = proactive.ProactiveState(
+            date="2026-08-24", count_today=proactive.DAILY_MAX,
+            last_sent_ts=now.timestamp() - 5 * 3600,
+        )
+        self.assertIsNone(proactive.pick_trigger(now, state, 0.0))
+
+    def test_window_only_once_per_day(self) -> None:
+        import proactive
+
+        now = _dt(2026, 8, 24, 12, 30)
+        state = proactive.ProactiveState(date="2026-08-24", sent_windows=["lunch"])
+        self.assertIsNone(proactive.pick_trigger(now, state, 0.0))
+
+    def test_date_rollover_resets_windows(self) -> None:
+        import proactive
+
+        state = proactive.ProactiveState(
+            date="2026-08-23",
+            sent_windows=["morning", "lunch", "dinner", "night_rest"],
+            count_today=proactive.DAILY_MAX,
+            last_sent_ts=_dt(2026, 8, 23, 23, 0).timestamp(),
+        )
+        # 新的一天早晨 → 窗口与计数重置，morning 可发
+        self.assertEqual(
+            proactive.pick_trigger(_dt(2026, 8, 24, 7, 30), state, 0.0), "morning"
+        )
+        self.assertEqual(state.date, "2026-08-24")
+        self.assertEqual(state.sent_windows, [])
+
+    def test_long_silence_checkin(self) -> None:
+        import proactive
+
+        now = _dt(2026, 8, 24, 15, 0)  # 白天但不在任何窗口
+        seven_hours_ago = now.timestamp() - 7 * 3600
+        state = proactive.ProactiveState()
+        self.assertEqual(proactive.pick_trigger(now, state, seven_hours_ago), "silence_checkin")
+        # 沉默不足阈值 → 不发
+        two_hours_ago = now.timestamp() - 2 * 3600
+        self.assertIsNone(proactive.pick_trigger(now, state, two_hours_ago))
+
+    # ---------- 端到端：outbox + 状态持久化 ----------
+
+    def test_run_cycle_writes_outbox_and_state(self) -> None:
+        import proactive
+
+        alice = users.create_user("carol")
+        fake_gen = lambda *a, **k: (True, "到饭点了，去吃点好的呀。")  # noqa: E731
+
+        result = proactive.run_cycle_for_user(
+            alice.home, api_key="sk-test", now=_dt(2026, 8, 24, 12, 0), generate=fake_gen
+        )
+        self.assertIsNotNone(result)
+        self.assertEqual(result["trigger"], "lunch")
+        self.assertTrue(result["generated_by_llm"])
+
+        # outbox 落盘可读
+        rows, offset = proactive.read_outbox(alice.home)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["content"], "到饭点了，去吃点好的呀。")
+
+        # 同一窗口第二次不发
+        again = proactive.run_cycle_for_user(
+            alice.home, api_key="sk-test", now=_dt(2026, 8, 24, 12, 40), generate=fake_gen
+        )
+        self.assertIsNone(again)
+
+        # 状态持久化校验：date 必须落盘为当天（翻日标记不能丢）
+        state = proactive._load_state(alice.home)
+        self.assertEqual(state.date, "2026-08-24")
+        self.assertEqual(state.sent_windows, ["lunch"])
+        self.assertEqual(state.count_today, 1)
+
+    def test_same_window_no_resend_when_interval_small(self) -> None:
+        """回归：MIN_INTERVAL 调小后，同窗一天一次的护栏必须依然生效。"""
+        import proactive
+
+        dave = users.create_user("dave")
+        fake_gen = lambda *a, **k: (True, "嗨。")  # noqa: E731
+        original_interval = proactive.MIN_INTERVAL
+        proactive.MIN_INTERVAL = 60  # 只剩全局 60 秒节流，暴露窗口去重逻辑
+        try:
+            first = proactive.run_cycle_for_user(
+                dave.home, api_key="sk-test", now=_dt(2026, 8, 24, 17, 5), generate=fake_gen
+            )
+            self.assertIsNotNone(first)
+            # 同一晚餐窗口内 10 分钟后再判定 → 不允许重发
+            second = proactive.run_cycle_for_user(
+                dave.home, api_key="sk-test", now=_dt(2026, 8, 24, 17, 15), generate=fake_gen
+            )
+            self.assertIsNone(second)
+        finally:
+            proactive.MIN_INTERVAL = original_interval
+
+    def test_llm_failure_falls_back_to_template(self) -> None:
+        import proactive
+
+        class BoomClient:
+            class chat:  # noqa: N4001
+                class completions:  # noqa: N4001
+                    @staticmethod
+                    def create(**kwargs):
+                        raise RuntimeError("network down")
+
+        ok, text = proactive.generate_message(
+            "lunch", persona="", api_key="sk-test", client=BoomClient(),
+            fallback="到饭点了，去吃点好的。",
+        )
+        self.assertFalse(ok)
+        self.assertEqual(text, "到饭点了，去吃点好的。")
+
+    def test_generate_message_parses_fake_response(self) -> None:
+        import proactive
+
+        class FakeResp:
+            class choices:  # noqa: N4001
+                pass
+
+        resp = type("R", (), {})()
+        msg = type("M", (), {"content": '"午饭记得吃呀"'})()
+        choice = type("C", (), {"message": msg})()
+        resp.choices = [choice]
+
+        class FakeCompletions:
+            @staticmethod
+            def create(**kwargs):
+                return resp
+
+        class FakeClient:
+            chat = type("chat", (), {"completions": FakeCompletions})()
+
+        ok, text = proactive.generate_message(
+            "lunch", persona="", api_key="sk-test", client=FakeClient()
+        )
+        self.assertTrue(ok)
+        self.assertEqual(text, "午饭记得吃呀")
+
+
+if __name__ == "__main__":
+    unittest.main()
