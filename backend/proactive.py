@@ -113,7 +113,11 @@ def _load_state(user_home: Path) -> ProactiveState:
 def _save_state(user_home: Path, state: ProactiveState) -> None:
     path = user_home / STATE_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
+    # 原子写：直写中途崩溃会让 state.json 损坏 → 护栏（当日计数/静默窗）静默清零
+    import os
+
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(
         json.dumps(
             {
                 "date": state.date,
@@ -127,6 +131,7 @@ def _save_state(user_home: Path, state: ProactiveState) -> None:
         ),
         encoding="utf-8",
     )
+    os.replace(tmp, path)
 
 
 def last_activity_ts(user_home: Path) -> float:

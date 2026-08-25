@@ -171,6 +171,44 @@ class RpsApiTestCase(unittest.TestCase):
             409,
         )
 
+    def test_api_rejects_invalid_uid_with_400(self) -> None:
+        """回归：三个猜拳路由对非法 user_id 应返回 400（此前漏捕 ValueError 变 500）。"""
+        try:
+            from fastapi.testclient import TestClient
+        except ImportError as exc:
+            self.skipTest(f"缺少 httpx: {exc}")
+
+        import server
+
+        client = TestClient(server.build_app())
+        h = {"Authorization": "Bearer t"}
+        cases = [
+            ("get", "/v1/games/rps/BadID/state", None),
+            ("post", "/v1/games/rps/BadID/start", None),
+            ("post", "/v1/games/rps/BadID/move", {"choice": "rock"}),
+        ]
+        for method, path, payload in cases:
+            kwargs = {"json": payload} if payload is not None else {}
+            r = getattr(client, method)(path, headers=h, **kwargs)
+            self.assertEqual(r.status_code, 400, f"{path} -> {r.status_code}: {r.text}")
+
+    def test_insight_cooldown_blocks_llm_spam(self) -> None:
+        """回归：洞察端点冷却期内不得重复排队（防脚本刷接口烧 LLM 账单）。"""
+        try:
+            from fastapi.testclient import TestClient
+        except ImportError as exc:
+            self.skipTest(f"缺少 httpx: {exc}")
+
+        import server
+
+        client = TestClient(server.build_app())
+        h = {"Authorization": "Bearer t"}
+        client.post("/v1/users", json={"user_id": "cooler"}, headers=h)
+        r1 = client.post("/v1/games/cooler/insight", json={"game": "snake"}, headers=h)
+        r2 = client.post("/v1/games/cooler/insight", json={"game": "snake"}, headers=h)
+        self.assertEqual(r1.json().get("queued"), True)
+        self.assertEqual(r2.json().get("queued"), False, "冷却期内第二次请求应被拒")
+
 
 if __name__ == "__main__":
     unittest.main()

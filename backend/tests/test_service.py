@@ -86,17 +86,14 @@ class MultiUserServiceTestCase(unittest.TestCase):
         self.assertEqual(_watermark(alice), 0)
 
     def test_evolution_success_advances_watermark_monotonically(self) -> None:
-        """成功后水位线只前进不回退（提炼期间新消息追加时不重复提炼旧窗口）。"""
+        """成功后水位线推进到提炼时的快照末尾，且单调不回退。"""
         import evolution
 
         alice = users.create_user("alice3")
         users.append_session_log(alice, "user", "第一条")
-        # 提炼"期间"又来了一条新消息 → 第二次加锁时行数比快照多
         original_extract = evolution.extract_memories
-        original_watermark = evolution._watermark
 
         def fake_extract(u, m):
-            users.append_session_log(u, "user", "提炼期间新来的")
             return {"ok": True, "count": 1, "skipped": False, "reason": ""}
 
         evolution.extract_memories = fake_extract
@@ -104,9 +101,37 @@ class MultiUserServiceTestCase(unittest.TestCase):
             summary = evolution.run_evolution_cycle(alice)
         finally:
             evolution.extract_memories = original_extract
-            evolution._watermark = original_watermark
         self.assertEqual(summary["status"], "ok", summary)
-        self.assertEqual(evolution._watermark(alice), 2)  # 快照 1 + 提炼期间新增 1
+        self.assertEqual(evolution._watermark(alice), 1)  # 快照行数，而非重读行数
+
+    def test_evolution_does_not_skip_messages_added_during_extract(self) -> None:
+        """回归：提炼期间新追加的消息绝不能被水位线误标为已处理（否则永久丢失）。"""
+        import evolution
+
+        alice = users.create_user("alice4")
+        users.append_session_log(alice, "user", "第一条")
+        original_extract = evolution.extract_memories
+
+        extracted_batches: list[list[str]] = []
+
+        def fake_extract(u, m):
+            extracted_batches.append(list(m))
+            # 模拟：第一轮提炼进行中，用户又发了一条消息
+            if len(extracted_batches) == 1:
+                users.append_session_log(u, "user", "提炼期间新来的")
+            return {"ok": True, "count": 1, "skipped": False, "reason": ""}
+
+        evolution.extract_memories = fake_extract
+        try:
+            first = evolution.run_evolution_cycle(alice)
+            second = evolution.run_evolution_cycle(alice)
+        finally:
+            evolution.extract_memories = original_extract
+        self.assertEqual(first["status"], "ok")
+        self.assertEqual(second["status"], "ok", "提炼期间新增的消息必须在下一轮被提炼")
+        self.assertEqual(extracted_batches[0], ["第一条"])
+        self.assertIn("提炼期间新来的", extracted_batches[1])
+        self.assertEqual(evolution._watermark(alice), 2)
 
 
 if __name__ == "__main__":

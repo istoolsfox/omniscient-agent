@@ -18,6 +18,8 @@ GAMES_DIR = "games"
 ALLOWED_GAMES = frozenset({"rps", "g2048", "snake", "gomoku"})
 ALLOWED_TYPES = frozenset({"start", "move", "end", "event", "insight"})
 MAX_DATA_BYTES = 8 * 1024  # 单条 data 上限
+# 服务端保留字段：客户端 data 携带会伪造事件类型/时间戳（如 data.type="end" 刷成就）
+RESERVED_KEYS = frozenset({"ts", "type"})
 
 
 def validate(game: str, type_: str, data: dict | None) -> tuple[str, str, dict]:
@@ -29,18 +31,25 @@ def validate(game: str, type_: str, data: dict | None) -> tuple[str, str, dict]:
     data = data or {}
     if not isinstance(data, dict):
         raise ValueError("data 必须是对象")
+    clash = RESERVED_KEYS & data.keys()
+    if clash:
+        raise ValueError(f"data 不能包含服务端保留字段: {sorted(clash)}")
     if len(json.dumps(data, ensure_ascii=False).encode()) > MAX_DATA_BYTES:
         raise ValueError("data 超过大小限制")
     return game, type_, data
 
 
 def append_event(user_home: Path, game: str, type_: str, data: dict | None = None) -> dict:
-    """追加一条游戏事件到 games/<game>.jsonl，返回落盘记录（含 ts）。"""
+    """追加一条游戏事件到 games/<game>.jsonl，返回落盘记录（含 ts）。
+
+    ts/type 由服务端生成并置于展开 data 之后——即使校验被绕过，
+    客户端也无法覆盖这两个身份字段。
+    """
     game, type_, data = validate(game, type_, data)
     record = {
+        **data,
         "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
         "type": type_,
-        **data,
     }
     path = user_home / GAMES_DIR / f"{game}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)

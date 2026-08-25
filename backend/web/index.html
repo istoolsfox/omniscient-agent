@@ -873,7 +873,7 @@ function initG2048(body) {
     <div class="g-turn" id="tHint">方向键 / WASD / 滑动屏幕</div>`;
 
   const N = 4, WIN = 2048;
-  let grid, score, moves, won, over, startTs, tileId = 0;
+  let grid, score, moves, won, over, tEnded, startTs, tileId = 0;
   const shownMile = new Set();
   let best = +(localStorage.getItem("omni_2048_best") || 0);
   const gridEl = body.querySelector("#tGrid");
@@ -918,12 +918,14 @@ function initG2048(body) {
   function newGame() {
     gridEl.querySelectorAll(".g2048-tile").forEach(e => e.remove());
     grid = Array.from({ length: N }, () => Array(N).fill(null));
-    score = 0; moves = 0; won = false; over = false; startTs = Date.now();
+    score = 0; moves = 0; won = false; over = false; tEnded = false; startTs = Date.now();
     body.querySelector("#tOver")?.remove();
     addRandom(); addRandom(); refreshHud();
     glog("g2048", "start", {});
   }
   function endGame(win) {
+    if (tEnded) return; // 达成2048与棋盘已满可能先后触发：只落一条 end 记录
+    tEnded = true;
     over = true;
     const rec = { score, max_tile: maxTile(), moves, duration_s: secs(), result: win ? "win" : "over" };
     glog("g2048", "end", rec); ginsight("g2048");
@@ -931,7 +933,7 @@ function initG2048(body) {
       win ? "达成 2048！" : "没地方动了",
       `分数 ${score} · 最大方块 ${rec.max_tile} · ${moves} 步`,
       win ? "继续挑战" : "再来一局",
-      () => { document.getElementById("tOver")?.remove(); if (win) { over = false; } else newGame(); });
+      () => { document.getElementById("tOver")?.remove(); if (win) { over = false; tEnded = false; } else newGame(); });
     const wrap = body.querySelector("#tWrap");
     const ov = wrap.querySelector(".g-overlay"); if (ov) ov.id = "tOver";
   }
@@ -1058,8 +1060,12 @@ function initSnake(body) {
     if (paused || over) return;
     if (queue.length) dir = queue.shift();
     const h = { x: snake[0].x + dir.x, y: snake[0].y + dir.y };
-    if (h.x < 0 || h.x >= N || h.y < 0 || h.y >= N || snake.some(s => s.x === h.x && s.y === h.y)) {
-      return gameOver(h.x < 0 || h.x >= N || h.y < 0 || h.y >= N ? "wall" : "self");
+    const wall = h.x < 0 || h.x >= N || h.y < 0 || h.y >= N;
+    // 追尾不算撞：尾巴本回合会让开（除非这回合吃到食物、尾巴不动）
+    const willEat = !wall && h.x === food.x && h.y === food.y;
+    const bodyCells = willEat ? snake : snake.slice(0, -1);
+    if (wall || bodyCells.some(s => s.x === h.x && s.y === h.y)) {
+      return gameOver(wall ? "wall" : "self");
     }
     snake.unshift(h);
     if (h.x === food.x && h.y === food.y) {

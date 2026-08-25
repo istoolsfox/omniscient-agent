@@ -14,7 +14,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import re
 import sys
 import threading
@@ -28,6 +30,7 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 MOOD_FILE = "mood/state.json"
+MOOD_LOCK_FILE = "mood/.lock"
 HALF_LIFE_HOURS = 12.0
 
 _JSON_RE = re.compile(r"\{.*\}", re.DOTALL)
@@ -57,6 +60,40 @@ def _clamp(v: float, lo: float, hi: float) -> float:
 
 def mood_path(user_home: Path) -> Path:
     return user_home / MOOD_FILE
+
+
+@contextlib.contextmanager
+def state_lock(user_home: Path):
+    """跨进程互斥：串行化"读当前状态 → 更新 → 写回"整个临界区。
+
+    没有它，两个后台更新线程会各自 load→(LLM 数秒)→save，
+    后落盘者覆盖先落盘者，丢一次情绪更新。
+    """
+    path = user_home / MOOD_LOCK_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fh = None
+    try:
+        import fcntl
+
+        fh = open(path, "a+")
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+            fh.close()
+    except ImportError:
+        # Windows：退化为进程内互斥（单进程部署可接受）
+        yield
+    except OSError:
+        # 锁文件不可用：降级为无锁，情绪更新是增强项不该因此失败
+        yield
+    finally:
+        if fh is not None and not fh.closed:
+            try:
+                fh.close()
+            except OSError:
+                pass
 
 
 def load(user_home: Path, *, now: datetime | None = None) -> MoodState:
@@ -90,10 +127,10 @@ def save(user_home: Path, state: MoodState, *, now: datetime | None = None) -> N
     state.updated_at = state.updated_at or now.isoformat(timespec="seconds")
     path = mood_path(user_home)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
+    # 唯一临时名：固定 .tmp 会让并发写互相截断后 replace 出交错内容
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps(state.to_dict(), ensure_ascii=False), encoding="utf-8")
-    import os
-    os.replace(tmp, path)  # 原子替换，容忍并发更新竞争
+    os.replace(tmp, path)  # 原子替换，读方永远看到完整 JSON
 
 
 def describe(state: MoodState) -> str:
@@ -156,27 +193,29 @@ def update_async(user_home: Path, api_key: str, recent: list[str],
                     api_key=api_key,
                     base_url=base_url or getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
                 )
-            current = load(user_home)
-            transcript = "\n".join(t[-200:] for t in recent[-6:])
-            resp = cli.chat.completions.create(
-                model=getenv("CHAT_MODEL", "deepseek-v4-flash"),
-                messages=[
-                    {"role": "system", "content": UPDATE_SYSTEM_PROMPT},
-                    {"role": "user", "content":
-                        f"当前情绪：valence={current.valence}, energy={current.energy}（{describe(current)}）\n"
-                        f"最近聊天：\n{transcript or '（无）'}"},
-                ],
-                temperature=0.3,
-                max_tokens=120,
-                extra_body={"thinking": {"type": "disabled"}},
-            )
-            choice = resp.choices[0] if getattr(resp, "choices", None) else None
-            text = (getattr(choice.message, "content", None) or "").strip()
-            new_state = parse_update(text, current)
-            # 平滑过渡：不要一次跳变太猛
-            new_state.valence = _clamp(current.valence * 0.4 + new_state.valence * 0.6, -1, 1)
-            new_state.energy = _clamp(current.energy * 0.4 + new_state.energy * 0.6, 0, 1)
-            save(user_home, new_state)
+            # 读→LLM→写全程持锁：避免与另一轮更新的 load/save 交错丢更新
+            with state_lock(user_home):
+                current = load(user_home)
+                transcript = "\n".join(t[-200:] for t in recent[-6:])
+                resp = cli.chat.completions.create(
+                    model=getenv("CHAT_MODEL", "deepseek-v4-flash"),
+                    messages=[
+                        {"role": "system", "content": UPDATE_SYSTEM_PROMPT},
+                        {"role": "user", "content":
+                            f"当前情绪：valence={current.valence}, energy={current.energy}（{describe(current)}）\n"
+                            f"最近聊天：\n{transcript or '（无）'}"},
+                    ],
+                    temperature=0.3,
+                    max_tokens=120,
+                    extra_body={"thinking": {"type": "disabled"}},
+                )
+                choice = resp.choices[0] if getattr(resp, "choices", None) else None
+                text = (getattr(choice.message, "content", None) or "").strip()
+                new_state = parse_update(text, current)
+                # 平滑过渡：不要一次跳变太猛
+                new_state.valence = _clamp(current.valence * 0.4 + new_state.valence * 0.6, -1, 1)
+                new_state.energy = _clamp(current.energy * 0.4 + new_state.energy * 0.6, 0, 1)
+                save(user_home, new_state)
         except Exception:
             pass  # 情绪更新是增强项，失败不影响对话
 

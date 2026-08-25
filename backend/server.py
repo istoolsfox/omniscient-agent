@@ -16,8 +16,10 @@
 from __future__ import annotations
 
 import argparse
+import secrets
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -123,7 +125,10 @@ def build_app() -> FastAPI:
 
     def _auth(cred: HTTPAuthorizationCredentials | None = Depends(security)) -> None:
         token = getenv("OMNISCIENT_API_TOKEN")
-        if token and (cred is None or cred.credentials != token):
+        if token and (
+            cred is None
+            or not secrets.compare_digest(str(cred.credentials), str(token))
+        ):
             raise HTTPException(status_code=401, detail="无效或缺失的 token")
 
     @app.get("/health")
@@ -232,14 +237,22 @@ def build_app() -> FastAPI:
 
     _games: dict[str, RpsGame] = {}
     _games_lock = threading.Lock()
-    MAX_GAMES_CACHE = 200  # 防内存缓增：超出时淘汰最早的实例（对局记录已落盘，可随时重开）
+    MAX_GAMES_CACHE = 200  # 防内存缓增：超出时淘汰最早的空闲实例（对局记录已落盘，可随时重开）
 
     def _game_for(uid: str, home) -> RpsGame:
         with _games_lock:
             if uid not in _games:
                 _games[uid] = RpsGame(home)
                 while len(_games) > MAX_GAMES_CACHE:
-                    _games.pop(next(iter(_games)))
+                    # 优先淘汰"没有进行中对局"的最早实例，别把正在玩的人踢下线
+                    victim = next(
+                        (k for k, v in _games.items()
+                         if k != uid and getattr(v, "_match", None) is None),
+                        None,
+                    )
+                    if victim is None:
+                        break  # 全都在对局中：宁可暂时超限也不丢进行中的比赛
+                    _games.pop(victim)
             return _games[uid]
 
     def _insight_job(user, record: dict) -> None:
@@ -269,6 +282,8 @@ def build_app() -> FastAPI:
             user = get_user(user_id)
         except UserNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         return _game_for(user.user_id, user.home).state()
 
     @app.post("/v1/games/rps/{user_id}/start")
@@ -277,6 +292,8 @@ def build_app() -> FastAPI:
             user = get_user(user_id)
         except UserNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         return _game_for(user.user_id, user.home).start()
 
     @app.post("/v1/games/rps/{user_id}/move")
@@ -285,6 +302,8 @@ def build_app() -> FastAPI:
             user = get_user(user_id)
         except UserNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         game = _game_for(user.user_id, user.home)
         try:
             result = game.move(payload.choice)
@@ -340,6 +359,9 @@ def build_app() -> FastAPI:
         except Exception:
             pass  # 洞察是彩蛋，失败静默
 
+    _insight_last: dict[tuple[str, str], float] = {}
+    _insight_cooldown = 60.0  # 秒：同一 (用户, 游戏) 的洞察请求冷却，防止脚本刷接口烧 LLM 账单
+
     @app.post("/v1/games/{user_id}/insight")
     def game_insight(user_id: str, payload: GameInsightReq, _: None = Depends(_auth)) -> dict[str, Any]:
         try:
@@ -352,6 +374,12 @@ def build_app() -> FastAPI:
 
         if payload.game not in ALLOWED_GAMES:
             raise HTTPException(status_code=400, detail=f"未知游戏: {payload.game}")
+        key = (user.user_id, payload.game)
+        now = time.monotonic()
+        last = _insight_last.get(key, 0.0)
+        if now - last < _insight_cooldown:
+            return {"ok": True, "queued": False, "cooldown": round(_insight_cooldown - (now - last), 1)}
+        _insight_last[key] = now
         threading.Thread(
             target=_game_insight_job, args=(user, payload.game), daemon=True
         ).start()

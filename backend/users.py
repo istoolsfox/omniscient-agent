@@ -159,11 +159,24 @@ def get_user(user_id: str) -> User:
         entry = reg.get(user_id)
     if entry is None:
         raise UserNotFoundError(f"用户 {user_id} 不存在，请先创建")
-    home = Path(entry.get("home") or user_dir(user_id)).expanduser()
+    # 防御性校验：注册表里的 home 若被篡改指向沙箱外，一律回落到标准位置，
+    # 避免聊天日志/情绪/outbox 被重定向写到任意路径（与 delete_user 的防护对齐）
+    expected = (OMNISCIENT_ROOT / "users" / user_id).resolve()
+    raw_home = entry.get("home") or str(user_dir(user_id))
+    try:
+        if Path(raw_home).expanduser().resolve() != expected:
+            print(
+                f"[安全] 用户 {user_id} 注册表 home={raw_home!r} 不在预期沙箱内，"
+                f"已回落到 {expected}",
+                file=sys.stderr,
+            )
+            raw_home = str(expected)
+    except OSError:
+        raw_home = str(expected)
     return User(
         user_id=user_id,
         display_name=entry.get("display_name") or user_id,
-        home=home,
+        home=Path(raw_home),
         created_at=entry.get("created_at") or "",
     )
 

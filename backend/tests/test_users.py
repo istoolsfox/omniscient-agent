@@ -80,6 +80,17 @@ class UsersTestCase(unittest.TestCase):
         with self.assertRaises(users.UserNotFoundError):
             users.get_user("alice")
 
+    def test_get_user_falls_back_when_registry_home_tampered(self) -> None:
+        """回归：注册表 home 被篡改指向沙箱外时，get_user 必须回落到标准沙箱路径。"""
+        u = users.create_user("tampered")
+        # 模拟注册表被篡改
+        reg = users._read_registry_unlocked()
+        reg["tampered"]["home"] = "/tmp/evil-destination"
+        users._write_registry_unlocked(reg)
+        got = users.get_user("tampered")
+        self.assertEqual(got.home.resolve(), (self.root / "users" / "tampered").resolve())
+        self.assertNotEqual(str(got.home), "/tmp/evil-destination")
+
 
 if __name__ == "__main__":
     unittest.main()

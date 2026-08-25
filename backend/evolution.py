@@ -98,8 +98,11 @@ def run_evolution_cycle(user: User) -> dict[str, Any]:
         if not new_rows:
             return {"user": user.user_id, "status": "no_new_sessions", "count": 0, "reason": ""}
         messages = [r["content"] for r in new_rows if r.get("role") == "user"][-MAX_MESSAGES_PER_CYCLE:]
+        # 水位线只推进到本次快照末尾：提炼期间（子进程最长 300 秒）新追加的消息
+        # 留给下一轮，绝不能被误标为"已处理"（否则永久丢失）
+        target_watermark = len(rows)
         if not messages:
-            _set_watermark(user, len(rows))
+            _set_watermark(user, target_watermark)
             return {"user": user.user_id, "status": "skipped_no_user_msgs", "count": 0, "reason": ""}
 
     result = extract_memories(user, messages)
@@ -107,10 +110,7 @@ def run_evolution_cycle(user: User) -> dict[str, Any]:
         if not result.get("ok", False):
             # 提炼失败不推进水位线，下个周期重试
             return {"user": user.user_id, "status": "failed", **result}
-        # 水位线单调递增：提炼期间可能有新消息追加，快照 len(rows) 已过期，
-        # 在锁内重读当前行数并取较大者，避免回退导致重复提炼
-        current_rows = len(read_session_log(user))
-        _set_watermark(user, max(_watermark(user), current_rows))
+        _set_watermark(user, max(_watermark(user), target_watermark))
     return {"user": user.user_id, "status": "ok", **result}
 
 

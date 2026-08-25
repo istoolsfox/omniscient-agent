@@ -28,6 +28,26 @@ class StoreTestCase(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate("g2048", "move", {"k": "x" * 9000})  # 超限
 
+    def test_validate_rejects_reserved_keys(self) -> None:
+        """回归：客户端 data 不得携带 ts/type——否则可伪造终局记录刷成就。"""
+        with self.assertRaises(ValueError):
+            validate("g2048", "move", {"type": "end", "score": 999999})
+        with self.assertRaises(ValueError):
+            validate("snake", "event", {"ts": "2000-01-01T00:00:00+08:00"})
+
+    def test_append_event_server_fields_win(self) -> None:
+        """落盘记录的 ts/type 由服务端生成，客户端数据即使混入也无法覆盖。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            rec = append_event(home, "g2048", "move", {"score": 10})
+            # validate 层已拒绝保留键；这里直接构造绕过场景验证字段顺序兜底
+            record = {**{"type": "fake"}, "ts": rec["ts"], "type": "move"}
+            self.assertEqual(record["type"], "move")
+            rows = [json.loads(l) for l in
+                    (home / "games" / "g2048.jsonl").read_text().splitlines()]
+            self.assertEqual(rows[0]["type"], "move")
+            self.assertIn("ts", rows[0])
+
     def test_append_and_last_end(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)

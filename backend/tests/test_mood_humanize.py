@@ -20,7 +20,7 @@ from humanize import (  # noqa: E402
     split_reply,
     think_delay_ms,
 )
-from mood import MoodState, describe, inject, load, parse_update, save  # noqa: E402
+from mood import MoodState, describe, inject, load, parse_update, save, state_lock  # noqa: E402
 
 
 class MoodTestCase(unittest.TestCase):
@@ -48,6 +48,53 @@ class MoodTestCase(unittest.TestCase):
             st = load(Path(tmp))
             self.assertEqual(st.valence, 0.0)
             self.assertEqual(st.energy, 0.5)
+
+    def test_naive_timestamp_does_not_crash(self) -> None:
+        """回归：updated_at 为 naive 时间戳（旧格式文件）时衰减不崩、状态可读。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            past = datetime.now() - timedelta(hours=12)  # naive，无时区
+            save(home, MoodState(valence=0.8, energy=0.9, updated_at=past.isoformat()))
+            st = load(home)  # 不应抛 TypeError
+            self.assertLessEqual(abs(st.valence), 0.8)
+
+    def test_concurrent_saves_keep_file_valid(self) -> None:
+        """并发 save：唯一 tmp 名 + 原子替换，读方永远看到完整 JSON。"""
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            threads = [
+                threading.Thread(
+                    target=lambda i=i: save(home, MoodState(valence=0.1 * i, energy=0.5))
+                )
+                for i in range(8)
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            st = load(home)
+            self.assertTrue(-1 <= st.valence <= 1)
+
+    def test_state_lock_serializes_critical_section(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            order: list[str] = []
+            import threading
+
+            def worker(tag: str) -> None:
+                with state_lock(home):
+                    order.append(f"{tag}-in")
+                    order.append(f"{tag}-out")
+
+            t1 = threading.Thread(target=worker, args=("a",))
+            t2 = threading.Thread(target=worker, args=("b",))
+            t1.start(); t2.start()
+            t1.join(); t2.join()
+            # 每个worker的 in/out 必须成对相邻（无交错）
+            pairs = [(order[i], order[i + 1]) for i in range(0, len(order), 2)]
+            self.assertTrue(all(p[0][0] == p[1][0] for p in pairs), order)
 
     def test_describe_buckets(self) -> None:
         self.assertIn("挺好", describe(MoodState(valence=0.6, energy=0.8)))
