@@ -43,13 +43,31 @@ class MultiUserChatService:
         self._locks: dict[str, threading.RLock] = {}
         self._registry_lock = threading.Lock()
 
+    MAX_SESSIONS = 200  # 防内存缓增：超出时淘汰空闲会话（正被使用的跳过）
+
     def _session(self, user_id: str) -> tuple[ChatSession, threading.RLock]:
         with self._registry_lock:
             if user_id not in self._sessions:
                 self._sessions[user_id] = ChatSession()
-            if user_id not in self._locks:
                 self._locks[user_id] = threading.RLock()
+                if len(self._sessions) > self.MAX_SESSIONS:
+                    self._evict_idle_session()
             return self._sessions[user_id], self._locks[user_id]
+
+    def _evict_idle_session(self) -> None:
+        """淘汰最早的空闲会话（锁拿不到说明正在用，跳过）。"""
+        for old_id in list(self._sessions):
+            if old_id not in self._locks:
+                self._sessions.pop(old_id, None)
+                continue
+            lock = self._locks[old_id]
+            if lock.acquire(blocking=False):
+                try:
+                    self._sessions.pop(old_id, None)
+                    self._locks.pop(old_id, None)
+                finally:
+                    lock.release()
+                return
 
     def chat(self, user: User, message: str) -> dict[str, Any]:
         """处理一条用户消息，返回 {decision, ok, reply, pending, ...}。"""

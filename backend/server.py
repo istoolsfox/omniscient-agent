@@ -232,11 +232,14 @@ def build_app() -> FastAPI:
 
     _games: dict[str, RpsGame] = {}
     _games_lock = threading.Lock()
+    MAX_GAMES_CACHE = 200  # 防内存缓增：超出时淘汰最早的实例（对局记录已落盘，可随时重开）
 
     def _game_for(uid: str, home) -> RpsGame:
         with _games_lock:
             if uid not in _games:
                 _games[uid] = RpsGame(home)
+                while len(_games) > MAX_GAMES_CACHE:
+                    _games.pop(next(iter(_games)))
             return _games[uid]
 
     def _insight_job(user, record: dict) -> None:

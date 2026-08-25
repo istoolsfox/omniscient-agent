@@ -54,6 +54,17 @@ class MultiUserServiceTestCase(unittest.TestCase):
         self.assertEqual([r["role"] for r in bob_log], ["user", "assistant"])
         self.assertNotEqual(str(alice.home), str(bob.home))
 
+    def test_session_cache_eviction(self) -> None:
+        """回归：会话缓存超上限时淘汰空闲会话，防止内存无限增长。"""
+        from multi_user import MultiUserChatService
+
+        svc = MultiUserChatService(api_key="sk-test")
+        for i in range(svc.MAX_SESSIONS + 10):
+            svc._session(f"u{i}")
+        self.assertLessEqual(len(svc._sessions), svc.MAX_SESSIONS)
+        # 最近使用的会话仍在
+        self.assertIn(f"u{svc.MAX_SESSIONS + 9}", svc._sessions)
+
     def test_evolution_failure_keeps_watermark(self) -> None:
         import evolution
 
