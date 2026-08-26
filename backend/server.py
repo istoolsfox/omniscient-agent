@@ -376,8 +376,11 @@ def build_app() -> FastAPI:
             raise HTTPException(status_code=400, detail=f"未知游戏: {payload.game}")
         key = (user.user_id, payload.game)
         now = time.monotonic()
-        last = _insight_last.get(key, 0.0)
-        if now - last < _insight_cooldown:
+        # 用 None 哨兵而非 0.0 默认：Linux 的 monotonic 从系统启动起算，
+        # 新开的机器（如 CI 全新 runner）now 可能小于冷却窗口，
+        # 0.0 默认会让首次请求被误判为"冷却中"
+        last = _insight_last.get(key)
+        if last is not None and now - last < _insight_cooldown:
             return {"ok": True, "queued": False, "cooldown": round(_insight_cooldown - (now - last), 1)}
         _insight_last[key] = now
         threading.Thread(
