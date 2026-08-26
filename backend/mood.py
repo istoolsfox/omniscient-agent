@@ -134,25 +134,43 @@ def save(user_home: Path, state: MoodState, *, now: datetime | None = None) -> N
 
 
 def describe(state: MoodState) -> str:
-    """把情绪状态翻译成给 LLM 的自然语言提示。"""
-    if state.valence > 0.3:
-        v = "心情挺好"
-    elif state.valence > 0.1:
-        v = "心情不错"
-    elif state.valence > -0.1:
-        v = "心情平静"
-    elif state.valence > -0.3:
-        v = "有点低落"
+    """把情绪状态翻译成给 LLM 的自然语言提示。
+
+    采用 Russell 情绪环状模型（circumplex of affect，IAPS 数据集同款坐标系）
+    的象限命名法：愉悦度×能量值 组合出复合情绪词，避免"低落却精力充沛"
+    这种对角矛盾的拼贴表述（那其实是"烦躁"）。详见 docs/MOOD_CIRCUMPLEX.md。
+    """
+    v, e = state.valence, state.energy
+    if v >= 0.1:
+        if e >= 0.65:
+            mood = "心情挺好，兴致正浓"
+        elif e >= 0.35:
+            mood = "心情不错"
+        else:
+            mood = "平静又放松，有点惬意的慵懒"
+    elif v > -0.1:
+        if e >= 0.65:
+            mood = "情绪平稳，但有点亢奋"
+        elif e >= 0.35:
+            mood = "心情平静"
+        else:
+            mood = "平静，就是有点倦"
+    elif v > -0.3:
+        if e >= 0.65:
+            mood = "心里有点堵，烦躁不安"
+        elif e >= 0.35:
+            mood = "有点低落"
+        else:
+            mood = "有点低落，提不起劲"
     else:
-        v = "情绪比较低落"
-    if state.energy > 0.7:
-        e = "精力充沛"
-    elif state.energy > 0.4:
-        e = "状态平稳"
-    else:
-        e = "有点疲惫"
+        if e >= 0.65:
+            mood = "情绪很差，坐立难安"
+        elif e >= 0.35:
+            mood = "情绪比较低落"
+        else:
+            mood = "疲惫又低落"
     note = f"（{state.note}）" if state.note else ""
-    return f"{v}、{e}{note}"
+    return f"{mood}{note}"
 
 
 def inject(prompt: str, state: MoodState) -> str:

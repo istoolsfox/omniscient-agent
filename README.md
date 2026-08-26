@@ -224,14 +224,25 @@ python backend/scripts/install_knowledge.py --all-users    # 全部沙箱用户
 多用户模式下，skill 会随 `user_env` 注入的 `OPENHARNESS_CONFIG_DIR` 落到各沙箱
 `users/<id>/.openharness/skills/`，实现每用户独立知识库。
 
-| Skill | 覆盖内容 | 来源 |
-|---|---|---|
-| `daoism` 道家 | 道德经、清静经、抱朴子、河图洛书、庄列文子 | GitHub 开源典籍库 |
-| `divination` 玄学 | 周易、八字、奇门遁甲、梅花易数、风水 | GitHub 开源典籍库 |
-| `tcm` 医学/中医 | 中医宝典、伤寒论、现代医药、养生调优 | GitHub 开源知识库 |
-| `psychology` 心理学 | 人格理论（大五/MBTI/依恋）、情绪管理、认知偏差、共情沟通 | 自建知识框架 |
-| `worldview` 世界观 | 论语、君主论、商君书、天道论道（东西方哲学） | GitHub 开源典籍库 |
-| `relationships` 人际关系 | 三十六计、五官识人术、社交策略 | GitHub 开源典籍库 |
+### 开放数据集接入（awesome-public-datasets 精选）
+
+```bash
+python backend/scripts/fetch_classics.py    # Gutenberg 公版古籍：道德经/庄子故事/论语/易经全文 → 各 skill references/classics/
+python backend/scripts/fetch_open_data.py   # 八字纳音30术语(CC-BY4.0) + 136款中国茶(非商业)  → references/data/
+```
+
+运行时客户端：
+
+- `backend/nutrition.py` —— 食物营养查询（Open Food Facts 免 key；USDA FDC 可选 `FDC_API_KEY`）。
+  `python3 backend/nutrition.py 可乐` → 让养生建议有硬数字；
+- `backend/wikidata.py` —— Wikidata 实体查询（CC0，中文标签），多学科问答的实体消歧骨架。
+
+方法论应用：
+
+- `mood.py` 的 describe() 按 **Russell 情绪环状模型**象限命名复合情绪（烦躁=高唤醒×负效价），
+  校准依据见 [docs/MOOD_CIRCUMPLEX.md](docs/MOOD_CIRCUMPLEX.md)；
+- `games/analysis.py` 新增**连败检测**（tilt 口径，平局不打断）与**会话爆发分析**
+  （60 分钟间隔切分会话），产出"越挫越勇/沉浸式玩家"等画像标签。
 
 对话实测（DeepSeek 调用 skills）：
 - 问道家 → 引用道德经"宠辱若惊，贵大患若身"解释无为

@@ -54,3 +54,8 @@ description: 道家思想知识库（道德经/庄子/清静经）。当用户�
 - 不用道家否定用户的进取心（"看开点"是敷衍，不是道家）
 - 不把"顺其自然"说成什么都不做
 - 用户处于危机状态（想不开）时不谈玄理，转 psychology skill 的危机流程
+
+## 深料索引（按需用 read 工具读取）
+
+- `references/classics/daodejing.txt` —— 《道德经》五千言全文（Gutenberg 公版），需要核对原文/找特定章节时读
+- `references/classics/zhuangji-stories.txt` —— 《莊子的故事》选编，找寓言素材时读

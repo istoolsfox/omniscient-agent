@@ -185,7 +185,7 @@ class ProactiveTestCase(unittest.TestCase):
 
     def _make_old_memory(self, home, name: str, age_days: float, content: str = "我想去新疆自驾") -> None:
         import os
-        import time
+        from datetime import timedelta
 
         import proactive
 
@@ -193,7 +193,8 @@ class ProactiveTestCase(unittest.TestCase):
         mem.mkdir(parents=True, exist_ok=True)
         p = mem / f"{name}.md"
         p.write_text(content, encoding="utf-8")
-        old = time.time() - age_days * 86400
+        # 相对测试锚定时间（而非真实时钟）倒推 mtime——否则测试随日期漂移而失效
+        old = (_dt(2026, 8, 24, 15, 0) - timedelta(days=age_days)).timestamp()
         os.utime(p, (old, old))
 
     def test_eligible_memory_filters_by_age_and_revisit(self) -> None:

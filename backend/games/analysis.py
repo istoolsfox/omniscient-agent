@@ -24,6 +24,8 @@ from games.store import ALLOWED_GAMES, GAMES_DIR
 GAME_LABELS = {"g2048": "2048", "snake": "贪吃蛇", "gomoku": "五子棋", "rps": "猜拳"}
 DIR_CN = {"up": "上", "down": "下", "left": "左", "right": "右"}
 
+SESSION_GAP_MINUTES = 60  # 相邻终局间隔超过该值视为新会话
+
 
 # ---------- 读取 ----------
 
@@ -42,6 +44,51 @@ def _read_events(user_home: Path, game: str) -> list[dict]:
     except OSError:
         return []
     return rows
+
+
+def _max_lose_streak(ends: list[dict]) -> int:
+    """按时间序统计用户最长连败（借鉴对战类数据集的 tilt/连败检测口径；
+    平局不打断也不累计）。"""
+    streak = best = 0
+    for e in sorted(ends, key=lambda x: str(x.get("ts", ""))):
+        winner = e.get("winner")
+        if winner == "ai":
+            streak += 1
+            best = max(best, streak)
+        elif winner == "user":
+            streak = 0
+    return best
+
+
+def _session_stats(all_ends: list[dict]) -> dict:
+    """跨游戏会话节奏：最长单次连打局数 + 最猛的一天。
+
+    借鉴 Netflix/MovieLens 类行为数据的会话切分做法：相邻事件间隔
+    超过阈值即切开。
+    """
+    ends = [e for e in all_ends if e.get("ts")]
+    if not ends:
+        return {}
+    ends.sort(key=lambda x: str(x.get("ts", "")))
+    max_session = current = 1
+    prev_ts = None
+    for e in ends:
+        try:
+            ts = datetime.fromisoformat(str(e["ts"]))
+        except ValueError:
+            continue
+        if prev_ts is not None:
+            gap = (ts - prev_ts).total_seconds() / 60
+            current = current + 1 if 0 <= gap <= SESSION_GAP_MINUTES else 1
+            max_session = max(max_session, current)
+        prev_ts = ts
+    by_day: Counter = Counter(str(e["ts"])[:10] for e in ends)
+    busiest_day, busiest_count = by_day.most_common(1)[0]
+    return {
+        "max_session_plays": max_session,
+        "busiest_day": busiest_day,
+        "busiest_day_plays": busiest_count,
+    }
 
 
 # ---------- 每款游戏 ----------
@@ -98,6 +145,7 @@ def _analyze_gomoku(rows: list[dict]) -> dict:
         "think_samples": len(thinks),
         "undo_count": undos,
         "total_moves": len(user_moves),
+        "max_lose_streak": _max_lose_streak(ends),
     }
 
 
@@ -124,6 +172,7 @@ def _analyze_rps(rows: list[dict]) -> dict:
         "punch_dist": {cn.get(k, k): v for k, v in dist.most_common()},
         "best_streak": best_streak,
         "ai_markov_seen": strategies.get("markov", 0),
+        "max_lose_streak": _max_lose_streak(ends),
     }
 
 
@@ -137,7 +186,7 @@ _ANALYZERS = {
 
 # ---------- 画像标签（每条带数据依据） ----------
 
-def _build_profile(per_game: dict) -> list[dict]:
+def _build_profile(per_game: dict, sessions: dict | None = None) -> list[dict]:
     tags: list[dict] = []
 
     g, s, w, r = per_game.get("g2048", {}), per_game.get("snake", {}), \
@@ -170,6 +219,16 @@ def _build_profile(per_game: dict) -> list[dict]:
     if r.get("plays", 0) >= 2 and (r.get("win_rate") or 0) >= 0.6:
         tags.append({"tag": "赢面在手", "evidence": f"猜拳胜率 {int(r['win_rate'] * 100)}%"})
 
+    # 连败韧性：最长连败仍继续开局（tilt 检测口径，借鉴对战类行为数据集）
+    worst_streak = max(w.get("max_lose_streak", 0), r.get("max_lose_streak", 0))
+    if worst_streak >= 4:
+        game_cn = "五子棋" if w.get("max_lose_streak", 0) >= r.get("max_lose_streak", 0) else "猜拳"
+        tags.append({"tag": "越挫越勇",
+                     "evidence": f"{game_cn}最长连败 {worst_streak} 局仍接着打"})
+    elif worst_streak >= 2 and (w.get("plays", 0) + r.get("plays", 0)) >= 4:
+        tags.append({"tag": "拿得起放得下",
+                     "evidence": "连败两三局就换游戏或收手，不跟自己较劲"})
+
     # 套路坚定：猜拳连出
     if r.get("best_streak", 0) >= 3:
         tags.append({"tag": "套路坚定", "evidence": f"猜拳连出同一拳 {r['best_streak']} 次"})
@@ -181,6 +240,11 @@ def _build_profile(per_game: dict) -> list[dict]:
     elif played >= 2:
         tags.append({"tag": "好奇心旺", "evidence": f"已体验 {played} 款游戏"})
 
+    # 会话节奏：单次连打爆发（会话切分借鉴推荐系统行为数据的做法）
+    if sessions and sessions.get("max_session_plays", 0) >= 8:
+        tags.append({"tag": "沉浸式玩家",
+                     "evidence": f"最长一次连打 {sessions['max_session_plays']} 局"
+                     f"（{sessions.get('busiest_day', '')}）"})
     return tags
 
 
@@ -278,12 +342,16 @@ def _timeline(user_home: Path, limit: int = 8) -> list[dict]:
 # ---------- 入口 ----------
 
 def analyze_user(user_home: Path) -> dict:
-    per_game = {gid: _ANALYZERS[gid](_read_events(user_home, gid)) for gid in ALLOWED_GAMES}
+    events = {gid: _read_events(user_home, gid) for gid in ALLOWED_GAMES}
+    per_game = {gid: _ANALYZERS[gid](events[gid]) for gid in ALLOWED_GAMES}
+    all_ends = [e for rows in events.values() for e in rows if e.get("type") == "end"]
+    sessions = _session_stats(all_ends)
     total_plays = sum(v.get("plays", 0) for v in per_game.values())
     return {
         "total_plays": total_plays,
         "per_game": per_game,
-        "profile": _build_profile(per_game),
+        "sessions": sessions,
+        "profile": _build_profile(per_game, sessions),
         "achievements": _compute_achievements(per_game),
         "goals": _infer_goals(per_game),
         "timeline": _timeline(user_home),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import unittest
@@ -120,6 +121,69 @@ class AnalysisTestCase(unittest.TestCase):
         self.assertEqual(result["profile"], [])
         self.assertEqual(len(result["achievements"]), 10)
         self.assertEqual(len(result["goals"]), 4)  # 全部"还没玩过"
+
+
+class SessionStreakTestCase(unittest.TestCase):
+    """连败检测与会话切分：直接构造带时间戳的终局事件（append_event 的 ts 不可控）。"""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _write_ends(self, game: str, rows: list[dict]) -> None:
+        path = self.home / "games" / f"{game}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w", encoding="utf-8") as fh:
+            for row in rows:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    def test_max_lose_streak_and_session_burst(self) -> None:
+        # 五子棋：4 连败（中间夹一个平局，不打断连败计数）后赢一局；
+        # 时间上全部落在 60 分钟间隔内 → 同一会话 5 局
+        base = "2026-08-20T10:%02d:00+08:00"
+        self._write_ends("gomoku", [
+            {"type": "end", "winner": "ai",   "ts": base % 0},
+            {"type": "end", "winner": "ai",   "ts": base % 5},
+            {"type": "end", "winner": "draw", "ts": base % 10},
+            {"type": "end", "winner": "ai",   "ts": base % 15},
+            {"type": "end", "winner": "ai",   "ts": base % 30},
+            {"type": "end", "winner": "user", "ts": base % 45},
+        ])
+        # 猜拳：第二天零散两局，与五子棋相隔一天 → 另一会话
+        self._write_ends("rps", [
+            {"type": "end", "winner": "user", "user_score": 3, "ai_score": 0,
+             "ts": "2026-08-21T09:00:00+08:00"},
+            {"type": "end", "winner": "ai", "user_score": 1, "ai_score": 3,
+             "ts": "2026-08-21T18:00:00+08:00"},
+        ])
+
+        result = analyze_user(self.home)
+        w = result["per_game"]["gomoku"]
+        self.assertEqual(w["max_lose_streak"], 4)      # 平局不打断连败计数
+        self.assertEqual(result["per_game"]["rps"]["max_lose_streak"], 1)
+
+        sessions = result["sessions"]
+        self.assertEqual(sessions["max_session_plays"], 6)   # 五子棋那一串（含最后获胜局）
+        self.assertEqual(sessions["busiest_day"], "2026-08-20")
+        self.assertEqual(sessions["busiest_day_plays"], 6)
+
+        tags = {t["tag"] for t in result["profile"]}
+        self.assertIn("越挫越勇", tags)                # 连败 4 局仍接着打
+        evidence = next(t["evidence"] for t in result["profile"] if t["tag"] == "越挫越勇")
+        self.assertIn("五子棋", evidence)
+
+    def test_no_streak_tag_for_casual_player(self) -> None:
+        self._write_ends("gomoku", [
+            {"type": "end", "winner": "user", "ts": "2026-08-20T10:00:00+08:00"},
+            {"type": "end", "winner": "ai", "ts": "2026-08-20T10:01:00+08:00"},
+        ])
+        result = analyze_user(self.home)
+        tags = {t["tag"] for t in result["profile"]}
+        self.assertNotIn("越挫越勇", tags)
+        self.assertNotIn("拿得起放得下", tags)
 
 
 if __name__ == "__main__":
