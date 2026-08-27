@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import secrets
 import sys
 import threading
@@ -73,6 +74,15 @@ class UserCreate(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=10000)
+    conv_id: str | None = Field(default=None, max_length=64)
+
+
+class ConversationCreate(BaseModel):
+    title: str = Field(default="新对话", max_length=60)
+
+
+class ConversationRename(BaseModel):
+    title: str = Field(..., min_length=1, max_length=60)
 
 
 class RpsMove(BaseModel):
@@ -95,6 +105,103 @@ class GameInsightReq(BaseModel):
 
 app: FastAPI | None = None
 service: MultiUserChatService | None = None
+
+
+def conversations_enabled() -> bool:
+    """PG 会话存储是否可用。DATABASE_URL 未配置 → False，聊天走旧模式不受影响。"""
+    return bool(getenv("DATABASE_URL", "").strip())
+
+
+def run_sediment(user, conv_id: str) -> dict[str, Any]:
+    """滚动摘要 + 事实提取（沉淀管线核心）。在后台线程执行。
+
+    - 摘要：旧半段消息（除最近 12 条）与已有摘要合并压缩为 ≤200 字。
+    - 事实：从本次沉淀窗口的新消息里提取稳定事实 → 记忆层候选。
+    LLM 用 DeepSeek（决策器同源）；无 key 时静默跳过。
+    """
+    import conversations as cv
+
+    conv = cv.get_conversation(conv_id, user.user_id)
+    if conv is None:
+        return {"ok": False, "reason": "conversation gone"}
+
+    api_key = getenv("DEEPSEEK_API_KEY", "")
+    result: dict[str, Any] = {"ok": True, "facts": [], "summaryUpdated": False}
+    if not api_key:
+        return {"ok": False, "reason": "no api key"}
+
+    from openai import OpenAI
+    base = getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")
+    model = getenv("CHAT_MODEL", "deepseek-chat")
+    client = OpenAI(api_key=api_key, base_url=base)
+
+    recent_n = int(getenv("CONTEXT_RECENT_MESSAGES", "12"))
+
+    def _chat(prompt_sys: str, body: str, max_tokens: int = 500) -> str:
+        r = client.chat.completions.create(
+            model=model,
+            messages=[{"role": "system", "content": prompt_sys},
+                      {"role": "user", "content": body}],
+            max_tokens=max_tokens,
+            temperature=0.3,
+        )
+        return (r.choices[0].message.content or "").strip()
+
+    # ---- 滚动摘要：取最近 recent_n 条之前的所有旧消息 ----
+    with cv.pool().connection() as conn:
+        old_rows = conn.execute(
+            """SELECT role, content FROM (
+                     SELECT id, role, content FROM messages
+                      WHERE conversation_id=%s ORDER BY id DESC OFFSET %s
+               ) old ORDER BY old.id ASC""",
+            (conv_id, recent_n),
+        ).fetchall()
+    old_text = "\n".join(f"{r['role']}: {str(r['content'])[:300]}" for r in old_rows)[:8000]
+
+    if old_text:
+        existing = f"已有摘要：\n{conv.summary}\n\n" if conv.summary else ""
+        try:
+            summary = _chat(
+                "你是会话摘要助手。把对话压缩为不超过200字的中文摘要，"
+                "保留关键事实、结论和未尽事项。直接输出摘要正文，不要任何前缀。",
+                f"{existing}新增对话：\n{old_text}",
+                max_tokens=400,
+            )
+            if summary:
+                cv.update_summary(conv_id, summary)
+                result["summaryUpdated"] = True
+        except Exception as exc:
+            print(f"[warn] 摘要生成失败: {exc}")
+
+    # ---- 事实提取：本轮沉淀窗口 = 距上次沉淀阈值点以来的新消息 ----
+    every_n = max(1, int(getenv("SEDIMENT_EVERY_USER_MSGS", "4")))
+    window_start = max(0, (cv.user_message_count(conv_id) // every_n) - 1) * every_n * 2 + 1
+    with cv.pool().connection() as conn:
+        win_rows = conn.execute(
+            """SELECT role, content FROM messages
+                WHERE conversation_id=%s AND id >= %s AND role IN ('user','assistant')
+                ORDER BY id ASC LIMIT 24""",
+            (conv_id, window_start),
+        ).fetchall()
+    win_text = "\n".join(f"{r['role']}: {str(r['content'])[:300]}" for r in win_rows)[:6000]
+    if win_text:
+        try:
+            raw = _chat(
+                "从对话中提取关于用户的稳定事实（喜好/职业/项目/习惯/关系等），"
+                '只输出 JSON 数组（最多3条字符串），没有则输出 []。'
+                '例：["用户在做全栈项目","用户偏好暗色界面"]',
+                win_text,
+                max_tokens=200,
+            )
+            import json as _json
+            m = re.search(r"\[[\s\S]*\]", raw)
+            if m:
+                facts = [str(x).strip() for x in _json.loads(m.group(0)) if str(x).strip()][:3]
+                added = cv.remember_facts(user.user_id, facts)
+                result["facts"] = added
+        except Exception as exc:
+            print(f"[warn] 事实提取失败: {exc}")
+    return result
 
 
 def build_app() -> FastAPI:
@@ -162,6 +269,95 @@ def build_app() -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc))
         return {"deleted": user_id, "data_removed": remove_data}
 
+    # ---------- 会话管理（PostgreSQL） ----------
+
+    _sediment_state: dict[str, float] = {}
+    _sediment_lock = threading.Lock()
+    SEDIMENT_COOLDOWN = 60.0  # 秒；与 insight 端点同策略，防刷 LLM
+
+    def _maybe_sediment_async(user, conv_id: str) -> None:
+        """每 N 条用户消息且冷却已过 → 后台线程跑滚动摘要+事实提取。"""
+        try:
+            import conversations as cv
+            if not cv.should_sediment(conv_id):
+                return
+        except Exception:
+            return
+        now = time.monotonic()
+        with _sediment_lock:
+            last = _sediment_state.get(conv_id, 0.0)
+            if now - last < SEDIMENT_COOLDOWN:
+                return
+            _sediment_state[conv_id] = now
+
+        def _job() -> None:
+            try:
+                run_sediment(user, conv_id)
+            except Exception as exc:
+                print(f"[warn] 沉淀任务失败(conv={conv_id}): {exc}")
+
+        threading.Thread(target=_job, daemon=True, name=f"sediment-{conv_id[:8]}").start()
+
+    @app.get("/v1/conversations/{user_id}")
+    def list_conversations_endpoint(user_id: str, limit: int = 100, _: None = Depends(_auth)) -> list[dict[str, Any]]:
+        try:
+            get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        import conversations as cv
+
+        if not conversations_enabled():
+            raise HTTPException(status_code=503, detail="会话存储未启用（未配置 DATABASE_URL）")
+        return cv.list_conversations(user_id, limit)
+
+    @app.post("/v1/conversations/{user_id}", status_code=201)
+    def create_conversation_endpoint(user_id: str, payload: ConversationCreate, _: None = Depends(_auth)) -> dict[str, Any]:
+        try:
+            get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        import conversations as cv
+
+        if not conversations_enabled():
+            raise HTTPException(status_code=503, detail="会话存储未启用（未配置 DATABASE_URL）")
+        conv = cv.create_conversation(user_id, payload.title.strip() or "新对话")
+        return conv.to_dict()
+
+    @app.get("/v1/conversations/{user_id}/{conv_id}")
+    def get_conversation_endpoint(user_id: str, conv_id: str, _: None = Depends(_auth)) -> dict[str, Any]:
+        import conversations as cv
+
+        msgs = cv.get_messages(conv_id, user_id)  # 内部已做越权校验
+        if msgs is None:
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问")
+        conv = cv.get_conversation(conv_id, user_id)
+        d = conv.to_dict()
+        d["summary"] = conv.summary
+        d["messages"] = msgs
+        return d
+
+    @app.patch("/v1/conversations/{user_id}/{conv_id}")
+    def rename_conversation_endpoint(user_id: str, conv_id: str, payload: ConversationRename, _: None = Depends(_auth)) -> dict[str, Any]:
+        import conversations as cv
+
+        if not cv.rename_conversation(conv_id, user_id, payload.title):
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问")
+        return {"ok": True}
+
+    @app.delete("/v1/conversations/{user_id}/{conv_id}")
+    def delete_conversation_endpoint(user_id: str, conv_id: str, _: None = Depends(_auth)) -> dict[str, Any]:
+        import conversations as cv
+
+        if not cv.delete_conversation(conv_id, user_id):
+            raise HTTPException(status_code=404, detail="会话不存在或无权访问")
+        with _sediment_lock:
+            _sediment_state.pop(conv_id, None)
+        return {"ok": True}
+
     @app.post("/v1/chat/{user_id}")
     def chat_endpoint(user_id: str, payload: ChatRequest, _: None = Depends(_auth)) -> dict[str, Any]:
         try:
@@ -170,10 +366,57 @@ def build_app() -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+
+        # --- PostgreSQL 会话绑定（可选：DATABASE_URL 未配置时退化为原行为）---
+        conv_info: dict[str, Any] | None = None
+        if conversations_enabled():
+            try:
+                import conversations as cv
+                if payload.conv_id:
+                    conv = cv.get_conversation(payload.conv_id, user.user_id)
+                    if conv is None:
+                        raise HTTPException(status_code=404, detail="会话不存在或无权访问")
+                    conv_info = {"id": conv.id, "title": conv.title}
+                else:
+                    conv = cv.create_conversation(user.user_id)
+                    conv_info = {"id": conv.id, "title": conv.title, "created": True}
+            except HTTPException:
+                raise
+            except Exception as exc:  # PG 故障不阻塞聊天
+                print(f"[warn] 会话存储不可用，降级为无会话模式: {exc}")
+                conv_info = None
+
+        # 自动标题候选（首条用户消息）
+        title_candidate = payload.message.strip().replace("\n", " ")[:20]
+
         try:
-            return service.chat(user, payload.message)
+            result = service.chat(user, payload.message)
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"对话服务异常: {exc}")
+
+        # --- 消息落库 + 首条定标题 + 触发后台沉淀 ---
+        if conv_info is not None:
+            try:
+                import conversations as cv
+                conv_id = conv_info["id"]
+                cv.append_message(conv_id, "user", payload.message)
+                is_first = (cv.get_conversation(conv_id, user.user_id).msg_count == 1)
+                if result.get("decision") == "reply_now":
+                    if result.get("ok") and result.get("reply"):
+                        cv.append_message(conv_id, "assistant", result["reply"], model="ohmo")
+                    else:
+                        cv.append_message(conv_id, "nudge", str(result.get("reply") or "(回复失败)"))
+                elif result.get("reply"):  # nudge 插话也保留
+                    cv.append_message(conv_id, "nudge", result["reply"])
+                if is_first:
+                    cv.rename_conversation(conv_id, user.user_id, title_candidate or "新对话")
+                    result["convTitle"] = title_candidate
+                result["convId"] = conv_id
+                # 每 N 条用户消息触发一次后台总结沉淀（不阻塞响应；有冷却防刷）
+                _maybe_sediment_async(user, conv_id)
+            except Exception as exc:
+                print(f"[warn] 会话落库失败: {exc}")
+        return result
 
     @app.post("/v1/evolution/{user_id}")
     def evolution_endpoint(user_id: str, _: None = Depends(_auth)) -> dict[str, Any]:

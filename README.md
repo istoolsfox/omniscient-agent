@@ -104,13 +104,34 @@ python backend/server.py --port 8000      # 或 uvicorn backend.server:app --fac
 # 浏览器打开 http://127.0.0.1:8000/
 ```
 
-- **单用户直进**：打开即是对话框，自动加载最近历史（`GET /v1/history/{user_id}`）
+- **单用户直进**：打开即是对话框，自动加载最近会话（`GET /v1/conversations/{user_id}`）
+- **ChatGPT 式多会话**：左上角会话按钮 → 会话列表（新建/切换/删除），每轮对话自动绑定会话、首条消息自动生成标题；未配置 PostgreSQL 时自动降级为旧的单会话模式
+- **自动总结沉淀（PostgreSQL）**：对话落库 `conversations`/`messages`，每 N 条用户消息后台触发滚动摘要 + 稳定事实提取（写入记忆候选层），越聊越懂你；表结构见 `schema.sql`
 - LobeChat 气质：暗色玻璃 + 蓝紫渐变 + 呼吸光环（头像光环颜色 = AI 状态：思考/倾听/在线）
 - **倾听可视化**：AI 决定"先听完再回"时，界面实时显示"正在倾听 · 已缓存 N 条"
 - **长思考安抚**：ohmo 回复慢时打字动画 + 耗时提示
 - **主动性关怀**：AI 主动消息带"✦ 他主动想到了你"标签降临（12s 轮询）
 - 深浅主题跟随系统 + 手动切换；移动端适配（安全区/键盘/手势滚动）
 - 零依赖单文件：`backend/web/index.html`，设计系统见 `DESIGN.md`
+
+### 会话存储配置（PostgreSQL，可选）
+
+```bash
+# 1. 建库 + 建表
+createdb ohmo
+psql "$DATABASE_URL" -f schema.sql
+# 2. backend/.env 里加：
+DATABASE_URL="postgresql://user:pass@localhost:5432/ohmo"
+SEDIMENT_EVERY_USER_MSGS=4     # 每 4 条用户消息沉淀一次
+CONTEXT_RECENT_MESSAGES=12     # 模型上下文最近消息条数
+# 3. 依赖
+pip install -r backend/requirements.txt   # 新增 psycopg[binary,pool]
+```
+
+- 会话端点：`GET/POST /v1/conversations/{user_id}`、`GET/PATCH/DELETE /v1/conversations/{user_id}/{conv_id}`、`GET /v1/conversations/{user_id}/{conv_id}`（含消息）
+- 聊天时传 `conv_id` 绑定会话；不传自动新建
+- 越权隔离：所有会话操作校验 user_id，他人会话一律 404
+- 沉淀内容进 `pending_facts` 表（OpenHarness 记忆目录就绪后自动切换为分层记忆候选）
 
 ## 🌤️ 主动性关怀（Proactive Care）
 
@@ -266,10 +287,11 @@ python backend/scripts/acceptance_ohmo.py
 
 ## 🗺️ Roadmap
 
-- [ ] 模块一：主聊天页（洞察式开场人格问答，从问题中读懂用户）
-- [ ] 模块二：游戏模块（棋类/经营模拟/恋爱模拟，记录行为节点）
+- [x] 模块一：主聊天页（类人对话 + ChatGPT 式多会话 + PostgreSQL 总结沉淀）
+- [x] 模块二：游戏模块（棋类/经营模拟/恋爱模拟，记录行为节点）
 - [ ] 模块六：位置感知（根据地点做环境感知与主动对话）
 - [ ] 多渠道接入（飞书网关）
+- [ ] 记忆管线打通 OpenHarness 分层记忆（沉淀事实从 pending_facts 升级为正式记忆候选）
 
 ## 📄 License
 
