@@ -1,0 +1,34 @@
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+# 仓库已有大量历史代码，Lint 从轻：只拦"确实有问题"的类别，
+# 不做全仓库风格重构（避免大 diff 与 churn）。
+lint.select = [
+    "E",      # pycodestyle 错误（未定义名、语法类）
+    "F",      # pyflakes：未使用导入/变量、未定义名
+    "I",      # import 排序
+    "UP",     # 新语法升级（有益）
+    "S",      # 安全检查（带宽）
+]
+lint.ignore = [
+    "E501",   # 行长：项目存在大量长行，不强制
+    "E402",   # 模块级 import 非顶部：backend 用 sys.path.insert，是刻意为之
+    "S101",   # assert 用于测试，允许
+    "S110",   # try/except/continue 建议：仓库大量裸 except，保持
+    "S112",   # 同上
+    "S105",   # 硬编码密码：测试/私有仓库常见
+    "S106",   # 硬编码密码
+    "S107",   # 函数默认密码
+    "S311",   # 随机数：secret 模块已用，但仓库历史有 random
+    "S603",   # subprocess：ohmo 调用刻意用
+    "S607",   # subprocess 用 PATH：ohmo 按名查找刻意
+    "S324",   # 哈希算法：历史代码
+    "I001",   # import 排序：已有仓库约定，不强改
+    "UP034",  # 提取括号：低价值
+]
+
+[tool.ruff.lint.per-file-ignores]
+"backend/tests/*" = ["S105", "S106", "S311", "S607"]
+"backend/web/*" = []
+"*.py" = []

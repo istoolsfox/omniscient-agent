@@ -272,6 +272,114 @@ def read_persona(user_home: Path) -> str:
     return "\n\n".join(parts)
 
 
+def _compute_awareness(user_home: Path, now: datetime) -> dict[str, Any]:
+    """汇总作息/位置/关系阶段感知，供主动消息调语气。任何一项失败都静默降级。"""
+    try:
+        import awareness as aw
+    except Exception:
+        return {}
+    try:
+        # 作息：从会话日志提取活跃小时
+        activity_hours = _activity_hours(user_home)
+        wake = aw.wake_window(activity_hours, now)
+    except Exception:
+        wake = {}
+    try:
+        # 位置：扫描沉淀记忆/会话里的地点词
+        texts = _memory_texts(user_home)
+        loc = aw.current_location(texts)
+    except Exception:
+        loc = {"location": None, "evidence": None}
+    try:
+        # 关系阶段
+        stage = aw.relationship_stage(
+            _first_seen(user_home), _message_count(user_home), _proactive_count(user_home), now
+        )
+    except Exception:
+        stage = {}
+    out: dict[str, Any] = {}
+    if wake:
+        out.update({"night_owl": wake.get("night_owl", False), "awake_now": wake.get("awake_now", True)})
+    if loc and loc.get("location"):
+        out["location"] = loc["location"]
+    if stage:
+        out["stage"] = stage.get("stage", "初识")
+        out["tone"] = aw.stage_tone(out["stage"])
+    return out
+
+
+def _session_ts(user_home: Path) -> list[float]:
+    """从会话日志取最后 N 条的时间戳（epoch 秒）。"""
+    ts: list[float] = []
+    try:
+        log_path = user_home / ".ohmo" / "sessions" / "session.jsonl"
+        if log_path.exists():
+            for raw in log_path.read_text(encoding="utf-8").splitlines()[-500:]:
+                try:
+                    obj = json.loads(raw)
+                    t = obj.get("ts") or obj.get("timestamp")
+                    if t:
+                        ts.append(float(t))
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    return ts
+
+
+def _activity_hours(user_home: Path) -> list[int]:
+    hours: list[int] = []
+    for t in _session_ts(user_home):
+        hours.append(datetime.fromtimestamp(t).hour)
+    return hours[-40:]
+
+
+def _first_seen(user_home: Path) -> datetime | None:
+    try:
+        us = user_home / "user.md"
+        if us.exists():
+            import re as _re
+            m = _re.search(r"(\d{4}-\d{2}-\d{2})", us.read_text(encoding="utf-8"))
+            if m:
+                return datetime.strptime(m.group(1), "%Y-%m-%d")
+    except Exception:
+        pass
+    ts = _session_ts(user_home)
+    if ts:
+        return datetime.fromtimestamp(min(ts))
+    return None
+
+
+def _message_count(user_home: Path) -> int:
+    try:
+        log_path = user_home / ".ohmo" / "sessions" / "session.jsonl"
+        if log_path.exists():
+            return sum(1 for _ in log_path.read_text(encoding="utf-8").splitlines() if _.strip())
+    except Exception:
+        pass
+    return 0
+
+
+def _proactive_count(user_home: Path) -> int:
+    try:
+        state = _load_state(user_home)
+        return int(getattr(state, "count_today", 0))
+    except Exception:
+        return 0
+
+
+def _memory_texts(user_home: Path) -> list[str]:
+    """位置线索来源：沉淀记忆内容 + 最近会话文本。"""
+    texts: list[str] = []
+    try:
+        for p in (user_home / "memory").glob("*.md"):
+            texts.append(p.read_text(encoding="utf-8")[:1000])
+    except Exception:
+        pass
+    texts.extend([" ".join(str(s.get("content", "")) for s in _session_ts(user_home))])
+    return texts
+
+
 PROACTIVE_SYSTEM_PROMPT = """你是用户的个人 AI 伙伴（ohmo）。现在是你主动想到用户、想跟他说句话的时刻。
 
 要求：
@@ -290,8 +398,13 @@ def generate_message(
     model: str | None = None,
     client: Any = None,
     fallback: str = "",
+    *,
+    awareness: dict[str, Any] | None = None,
 ) -> tuple[bool, str]:
-    """调用 LLM 生成一句主动关怀；(成功?, 文本)。失败返回降级模板。"""
+    """调用 LLM 生成一句主动关怀；(成功?, 文本)。失败返回降级模板。
+
+    awareness：可选，来自 awareness.py 的作息/位置/关系阶段感知，用于微调语气。
+    """
     window_hint = {
         "morning": "现在是早晨",
         "lunch": "现在是午餐时间",
@@ -300,6 +413,18 @@ def generate_message(
         "silence_checkin": "用户已经好几个小时没和你说话了，轻轻问候一下近况",
         "memory_callback": "你突然想起用户之前说过的一件事（见下方记忆），自然地提起它，并关心后续进展",
     }.get(trigger, "")
+    if awareness:
+        stage = awareness.get("stage", "")
+        tone = awareness.get("tone", "")
+        loc = awareness.get("location")
+        night_owl = awareness.get("night_owl", False)
+        if tone:
+            window_hint += f"\n你们当前关系阶段：{stage}，{tone}。"
+        if loc:
+            loc_cn = {"home": "在家", "work": "在公司/加班", "travel": "出差旅行中"}.get(loc, loc)
+            window_hint += f"\n用户现在位置线索：{loc_cn}，问候可贴合场景。"
+        if night_owl:
+            window_hint += "\n用户有熬夜习惯，深夜慰问时别只说教，温柔提醒就好。"
     user_payload = f"{window_hint}\n\n{persona or '（暂无用户画像）'}"
 
     try:
@@ -389,8 +514,15 @@ def run_cycle_for_user(user_home: Path, *, api_key: str, now: datetime | None = 
         persona = read_persona(user_home)
         fallback = TRIGGERS.get(trigger, (0, 0, "在想你。"))[2]
     gen = generate or generate_message
+    _awareness = _compute_awareness(user_home, now)
     try:
-        ok, text = gen(trigger, persona, api_key=api_key, fallback=fallback)
+        ok, text = gen(trigger, persona, api_key=api_key, fallback=fallback, awareness=_awareness)
+    except TypeError:
+        # 测试注入的生成器可能不接受 awareness 参数 → 退回原签名
+        try:
+            ok, text = gen(trigger, persona, api_key=api_key, fallback=fallback)
+        except Exception:
+            ok, text = False, fallback
     except Exception:
         ok, text = False, fallback  # 生成器自身崩溃也降级，调度永不阻塞
 

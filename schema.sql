@@ -1,6 +1,8 @@
 -- ohmo 会话存储 schema（PostgreSQL 12+）
 -- 初始化: psql "$DATABASE_URL" -f schema.sql
 
+CREATE EXTENSION IF NOT EXISTS pg_trgm;   -- 会话模糊检索
+
 CREATE TABLE IF NOT EXISTS conversations (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id TEXT NOT NULL,

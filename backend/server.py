@@ -19,6 +19,7 @@ import argparse
 import re
 import secrets
 import sys
+from contextlib import asynccontextmanager
 import threading
 import time
 from pathlib import Path
@@ -47,7 +48,6 @@ from users import (  # noqa: E402
     delete_user,
     get_user,
     list_users,
-    validate_user_id,
 )
 
 # 无鉴权模式（未设置 OMNISCIENT_API_TOKEN）下允许的 Host。
@@ -204,6 +204,18 @@ def run_sediment(user, conv_id: str) -> dict[str, Any]:
     return result
 
 
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    """应用生命周期：启动时无特殊动作；关闭时释放 PostgreSQL 连接池（若已创建）。"""
+    yield
+    try:
+        import conversations as cv
+
+        cv.close_pool()
+    except Exception:
+        pass
+
+
 def build_app() -> FastAPI:
     """构造应用（供 uvicorn/test 使用）。"""
     global app, service
@@ -212,7 +224,7 @@ def build_app() -> FastAPI:
     if app is not None:
         return app
 
-    app = FastAPI(title="个人全知Agent", version="0.3.0")
+    app = FastAPI(title="个人全知Agent", version="0.3.0", lifespan=_lifespan)
     service = MultiUserChatService()
     security = HTTPBearer(auto_error=False)
 
@@ -326,6 +338,21 @@ def build_app() -> FastAPI:
             raise HTTPException(status_code=503, detail="会话存储未启用（未配置 DATABASE_URL）")
         conv = cv.create_conversation(user_id, payload.title.strip() or "新对话")
         return conv.to_dict()
+
+    @app.get("/v1/conversations/{user_id}/search")
+    def search_conversations_endpoint(user_id: str, q: str = "", limit: int = 20, _: None = Depends(_auth)) -> list[dict[str, Any]]:
+        """跨会话模糊检索标题与消息（pg_trgm）。"""
+        try:
+            get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        import conversations as cv
+
+        if not conversations_enabled():
+            raise HTTPException(status_code=503, detail="会话存储未启用（未配置 DATABASE_URL）")
+        return cv.search_conversations(user_id, q, limit)
 
     @app.get("/v1/conversations/{user_id}/{conv_id}")
     def get_conversation_endpoint(user_id: str, conv_id: str, _: None = Depends(_auth)) -> dict[str, Any]:

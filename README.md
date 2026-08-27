@@ -129,9 +129,22 @@ pip install -r backend/requirements.txt   # 新增 psycopg[binary,pool]
 ```
 
 - 会话端点：`GET/POST /v1/conversations/{user_id}`、`GET/PATCH/DELETE /v1/conversations/{user_id}/{conv_id}`、`GET /v1/conversations/{user_id}/{conv_id}`（含消息）
+- **会话搜索**：`GET /v1/conversations/{user_id}/search?q=...`（pg_trgm 模糊检索标题+消息，带相似度排序；UI 侧栏内嵌搜索框）
 - 聊天时传 `conv_id` 绑定会话；不传自动新建
 - 越权隔离：所有会话操作校验 user_id，他人会话一律 404
-- 沉淀内容进 `pending_facts` 表（OpenHarness 记忆目录就绪后自动切换为分层记忆候选）
+- **总结沉淀**：每 N 条用户消息后台触发（滚动摘要 ≤200 字 + 稳定事实提取），事实经 OpenHarness 分层记忆写入用户记忆桶（`memory_type='user'`，签名去重），无 OpenHarness 时降级 `pending_facts` 表
+
+### 拟人化感知层（awareness）
+
+`backend/awareness.py` 提供三块纯函数感知，喂给主动性关怀以贴合语气：
+
+| 能力 | 说明 | 开关 |
+|---|---|---|
+| 作息感知 | 从会话活跃时间推断起床/入睡窗口、是否夜猫 | 深夜慰问自动柔化 |
+| 位置感知 | 从沉淀记忆/会话识别 在家/公司/出差 | 主动消息贴合场景 |
+| 关系阶段 | 由相处时长+对话频率+主动关怀算出 初识/熟悉/亲密/默契 | 主动消息称呼与温度随阶段变化 |
+
+配置：`AWARENESS_LATE_HOUR_CUTOFF`（默认 1.0）、`RELATION_MILESTONES_DAYS`（默认 36）
 
 ## 🌤️ 主动性关怀（Proactive Care）
 

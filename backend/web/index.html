@@ -503,6 +503,16 @@ textarea::placeholder { color: var(--text-3); }
   padding: 8px 14px 14px; border-top: 1px solid var(--line, rgba(255,255,255,.08));
   font-size: 12px; opacity: .72; display: flex; justify-content: space-between; align-items: center;
 }
+.ohmo-drawer .conv-search {
+  display: flex; align-items: center; gap: 7px;
+  margin: 8px 8px 4px; padding: 7px 10px;
+  border: 1px solid var(--line, rgba(255,255,255,.12)); border-radius: 9px;
+  color: inherit; opacity: .9;
+}
+.ohmo-drawer .conv-search input {
+  border: none; background: transparent; color: inherit; outline: none;
+  font-size: 13px; width: 100%;
+}
 #convMenuBtn { display: inline-flex; margin-right: 6px; }
 </style>
 </head>
@@ -577,6 +587,10 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
         新对话
       </button>
+    </div>
+    <div class="conv-search">
+      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="convSearch" placeholder="搜索历史会话…" aria-label="搜索会话" />
     </div>
     <div class="conv-list" id="convList"></div>
     <div class="conv-meta">
@@ -701,6 +715,34 @@ convList.addEventListener("click", (e) => {
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && convDrawer.classList.contains("open")) convCloseDrawer();
 });
+
+/* ---------- 会话搜索（模糊检索标题+消息） ---------- */
+let searchTimer = null;
+$("#convSearch").addEventListener("input", (e) => {
+  clearTimeout(searchTimer);
+  const q = e.target.value.trim();
+  searchTimer = setTimeout(async () => {
+    if (!USER) return;
+    try {
+      const results = q
+        ? await api(`/v1/conversations/${USER.user_id}/search?q=${encodeURIComponent(q)}`)
+        : await api(convUrl(""));
+      renderConvResults(results, q);
+    } catch { convRefresh(); }
+  }, 280);
+});
+
+function renderConvResults(list, q) {
+  if (!Array.isArray(list) || !list.length) {
+    $("#convList").innerHTML = `<div style="padding:14px 10px;opacity:.65;font-size:13px">${q ? "没有匹配的会话" : "还没有会话。和 ohmo 说句话就会自动开一个。"}</div>`;
+    return;
+  }
+  $("#convList").innerHTML = list.map(c => `
+    <button class="conv-item${c.id === CONV_ID ? " active" : ""}" data-id="${esc(c.id)}">
+      <span class="t">${esc(c.title)}${c.hits ? ` <span style="opacity:.55;font-size:11px">·${c.hits}处</span>` : ""}</span>
+      <button class="del" data-del="${esc(c.id)}" title="删除会话">✕</button>
+    </button>`).join("");
+}
 
 /* ---------- 主题 ---------- */
 (() => {

@@ -18,10 +18,9 @@ from __future__ import annotations
 import os
 import threading
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from typing import Any
 
-import psycopg
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
 
@@ -58,7 +57,7 @@ def close_pool() -> None:
 
 
 def _utc(dt: datetime) -> str:
-    return dt.astimezone(timezone.utc).isoformat()
+    return dt.astimezone(UTC).isoformat()
 
 
 # ---------------- 数据结构 ----------------
@@ -252,33 +251,78 @@ def update_summary(conv_id: str, summary: str) -> None:
         )
 
 
-def remember_facts(user_id: str, facts: list[str]) -> list[str]:
-    """把沉淀出的稳定事实作为候选写入记忆工作层（分层记忆体系内的 category=fact）。
+def _openharness_importable() -> bool:
+    """OpenHarness 记忆系统是否可导入（内存目录即用户 sandbox home，无则降级）。"""
+    try:
+        import openharness.memory as _m  # noqa: F401
+        return True
+    except Exception:
+        return False
 
-    去重：同一用户下完全相同内容只存一份。返回实际新增条数。
-    这里走 OpenHarness 记忆管理器（若可用）；不可用时降级直接写 memories 表。
+
+def _memory_has_fact(cwd, title: str) -> bool:
+    """该用户记忆桶里是否已存在同名记忆文件（用于判断是否真新增）。"""
+    try:
+        from openharness.memory import scan_memory_files  # noqa: PLC0415
+        for h in scan_memory_files(
+            cwd, max_files=200, include_disabled=True, include_expired=True
+        ):
+            if h.title == title:
+                return True
+        return False
+    except Exception:
+        return False
+
+
+def remember_facts(user_id: str, facts: list[str]) -> list[str]:
+    """把沉淀出的稳定事实写入 OpenHarness 分层记忆（memory_type='user'）。
+
+    按《记忆系统设计方案》的"唯一写入者"原则，这些事实作为候选进入工作层/核心层
+    记忆文件（add_memory_entry 自带签名去重，重复条目不重复建）。
+    若 OpenHarness 不可导入（如测试环境），降级写入 PG pending_facts 表。
+
+    返回实际新增条数。
     """
     added: list[str] = []
     if not facts:
         return added
+
     try:
-        from users import get_user  # noqa: PLC0415 —— 局部导入：缺依赖不影响主服务
+        from users import get_user  # noqa: PLC0415
         user = get_user(user_id)
     except Exception:
         user = None
 
-    if user is not None:
+    # 优先：OpenHarness 分层记忆（用户 sandbox home 下创建 memory/ 目录）
+    if user is not None and _openharness_importable():
         try:
-            from memory import manager as mem_manager  # noqa: PLC0415
+            from openharness.memory import add_memory_entry, get_project_memory_dir  # noqa: PLC0415
+            mem_dir = get_project_memory_dir(user.home)
             for fact in facts:
-                ok = mem_manager.append_candidate(user.home, fact, source="conversation-sediment")
-                if ok:
+                title = (fact[:18] + "…") if len(fact) > 18 else fact
+                try:
+                    # 先探测是否已存在同内容记忆（add_memory_entry 重复时返回旧路径，
+                    # 我们据此判断是否"新增"而非命中去重）
+                    already = _memory_has_fact(user.home, title)
+                    path = add_memory_entry(
+                        str(user.home),
+                        title,
+                        fact,
+                        memory_type="user",     # 关于用户的稳定事实
+                        description="从对话沉淀的稳定事实",
+                        tags=("sediment", "conversation"),
+                    )
+                except ValueError:
+                    continue  # 签名/重复或团队记忆例外，跳过
+                if path is not None and not already:
                     added.append(fact)
+            if added:
+                print(f"[sediment] 新增分层记忆 {len(added)} 条 → {mem_dir}")
             return added
-        except Exception:
-            pass  # 记忆管理器接入方式不同则降级
+        except Exception as exc:
+            print(f"[sediment] 分层记忆写入失败，降级 PG: {exc}")
 
-    # 降级路径：OpenHarness 记忆目录未就绪时暂存 PostgreSQL（facts 表）
+    # 降级：PG pending_facts 表（无 OpenHarness 环境的兜底）
     with pool().connection() as conn:
         conn.execute(
             """CREATE TABLE IF NOT EXISTS pending_facts (
@@ -304,3 +348,85 @@ def should_sediment(conv_id: str, every_n_user_msgs: int | None = None) -> bool:
     n = every_n_user_msgs or int(os.environ.get("SEDIMENT_EVERY_USER_MSGS", "4"))
     n = max(1, n)
     return user_message_count(conv_id) > 0 and user_message_count(conv_id) % n == 0
+
+
+# ---------------- 会话搜索（pg_trgm 模糊检索） ----------------
+
+def search_conversations(user_id: str, query: str, limit: int = 20) -> list[dict[str, Any]]:
+    """按关键词在会话标题与消息内容里做模糊检索，附相似度排序。
+
+    返回会话级结果（含命中的消息片段与相似度），越权天然隔离。
+    依赖 pg_trgm（schema.sql 已启用）。
+    """
+    query = (query or "").strip()[:100]
+    if not query:
+        return []
+    limit = max(1, min(limit, 50))
+    like = f"%{query}%"
+    with pool().connection() as conn:
+        try:
+            rows = conn.execute(
+                """
+                SELECT c.id, c.title, c.updated_at,
+                       count(*)                    AS hits,
+                       MAX(similarity(m.content, %s)) AS best_sim,
+                       (array_agg(m.content ORDER BY m.id DESC))[1] AS snippet
+                  FROM messages m
+                  JOIN conversations c ON c.id = m.conversation_id
+                 WHERE c.user_id = %s
+                   AND (m.content ILIKE %s OR c.title ILIKE %s)
+                 GROUP BY c.id, c.title, c.updated_at
+                 ORDER BY best_sim DESC NULLS LAST, hits DESC, c.updated_at DESC
+                 LIMIT %s
+                """,
+                (query, user_id, like, like, limit),
+            ).fetchall()
+        except Exception:
+            # 未启用 pg_trgm 时兜底：纯 ILIKE 检索（无相似度排序）
+            rows = conn.execute(
+                """
+                SELECT DISTINCT c.id, c.title, c.updated_at,
+                       count(*) OVER (PARTITION BY c.id) AS hits,
+                       NULL::real AS best_sim,
+                       NULL::text AS snippet
+                  FROM messages m JOIN conversations c ON c.id = m.conversation_id
+                 WHERE c.user_id = %s AND m.content ILIKE %s
+                 ORDER BY c.updated_at DESC LIMIT %s
+                """,
+                (user_id, like, limit),
+            ).fetchall()
+
+    # 再取每个命中会话里最早命中的一句话作为严格上下文片段
+    result: list[dict[str, Any]] = []
+    for r in rows:
+        conv_id = r["id"]
+        ctx = _first_match_snippet(conv_id, user_id, query)
+        result.append({
+            "id": conv_id,
+            "title": r["title"],
+            "hits": int(r["hits"]),
+            "similarity": round(float(r["best_sim"] or 0.0), 2),
+            "updatedAt": _utc(r["updated_at"]),
+            "snippet": ctx or (r.get("snippet") or "").strip()[:120],
+        })
+    return result
+
+
+def _first_match_snippet(conv_id: str, user_id: str, query: str) -> str | None:
+    """取该会话中第一条命中关键词的消息作为上下文片段（截前 120 字）。"""
+    like = f"%{query}%"
+    with pool().connection() as conn:
+        row = conn.execute(
+            """SELECT content FROM messages
+                WHERE conversation_id=%s AND role='user' AND content ILIKE %s
+                ORDER BY id ASC LIMIT 1""",
+            (conv_id, like),
+        ).fetchone()
+    if row is None:
+        with pool().connection() as conn:
+            row = conn.execute(
+                """SELECT content FROM messages
+                    WHERE conversation_id=%s AND content ILIKE %s ORDER BY id ASC LIMIT 1""",
+                (conv_id, like),
+            ).fetchone()
+    return (row["content"].replace("\n", " ").strip()[:120]) if row else None

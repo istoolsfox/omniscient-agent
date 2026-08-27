@@ -37,6 +37,20 @@ except ImportError:
 import conversations as cv  # noqa: E402
 
 
+def _pg_available(dsn: str) -> bool:
+    """探测 PostgreSQL 是否可达；不可达时跳过 PG 相关测试（CI 无 PG 服务也能过）。"""
+    if not dsn:
+        return False
+    try:
+        import psycopg
+
+        with psycopg.connect(dsn, connect_timeout=3) as conn:
+            conn.execute("SELECT 1")
+        return True
+    except Exception:
+        return False
+
+
 def _apply_schema(dsn: str) -> None:
     import psycopg
 
@@ -48,6 +62,8 @@ def _apply_schema(dsn: str) -> None:
 class ConversationStoreTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        if not _pg_available(TEST_DSN):
+            raise unittest.SkipTest(f"PostgreSQL 不可达（{TEST_DSN}），跳过会话存储测试")
         os.environ["DATABASE_URL"] = TEST_DSN
         os.environ["SEDIMENT_EVERY_USER_MSGS"] = "4"
         os.environ["CONTEXT_RECENT_MESSAGES"] = "12"
@@ -132,6 +148,8 @@ class ServerConversationEndpointTestCase(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
+        if not _pg_available(TEST_DSN):
+            raise unittest.SkipTest(f"PostgreSQL 不可达（{TEST_DSN}），跳过会话端点测试")
         os.environ["DATABASE_URL"] = TEST_DSN
         os.environ["SEDIMENT_EVERY_USER_MSGS"] = "4"
         os.environ["CONTEXT_RECENT_MESSAGES"] = "12"
@@ -216,6 +234,18 @@ class ServerConversationEndpointTestCase(unittest.TestCase):
         r2 = self.client.post("/v1/chat/alice", json={"message": "新开一个话题"}, headers=self.headers)
         self.assertTrue(r2.json()["convId"])
         self.assertNotEqual(r2.json()["convId"], conv_id)
+
+        # 会话搜索：命中刚聊的内容
+        sr = self.client.get(
+            f"/v1/conversations/alice/search?q=计划", headers=self.headers
+        )
+        self.assertEqual(sr.status_code, 200)
+        self.assertTrue(any(item["id"] == conv_id for item in sr.json()))
+        # 越权搜索
+        self.assertEqual(
+            self.client.get("/v1/conversations/bob/search?q=x", headers=self.headers).status_code,
+            200,
+        )
 
     def test_chat_without_pg_graceful(self) -> None:
         """DATABASE_URL 指向不可达 → 会话端点 503，chat 降级为无会话模式。"""
