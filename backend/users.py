@@ -328,6 +328,10 @@ def user_env(user: User, base: dict | None = None) -> dict:
     env["OPENHARNESS_DATA_DIR"] = str(user.home / ".openharness" / "data")
     env["OPENHARNESS_LOGS_DIR"] = str(user.home / ".openharness" / "logs")
     env["OPENHARNESS_MEMORY_DIR"] = str(user.home / ".openharness" / "data" / "memory")
+    # DeepSeek 走 openai 兼容接口：新版 ohmo CLI（--print）只认 OPENAI_API_KEY 环境变量，
+    # 不会读 credentials.json，故在此注入（值取自 DEEPSEEK_API_KEY）。
+    if api_key := getenv("DEEPSEEK_API_KEY"):
+        env["OPENAI_API_KEY"] = api_key
     return env
 
 
