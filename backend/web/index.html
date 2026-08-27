@@ -514,6 +514,62 @@ textarea::placeholder { color: var(--text-3); }
   font-size: 13px; width: 100%;
 }
 #convMenuBtn { display: inline-flex; margin-right: 6px; }
+
+/* ---------- 登录遮罩 ---------- */
+.login-mask {
+  position: fixed; inset: 0; z-index: 90; display: flex; align-items: center; justify-content: center;
+  background: var(--bg, #111827); padding: 20px;
+}
+.login-card {
+  width: min(380px, 92vw); border-radius: 18px; padding: 30px 26px;
+  background: var(--card, rgba(255,255,255,.04));
+  border: 1px solid var(--line, rgba(255,255,255,.1));
+  box-shadow: 0 20px 60px rgba(0,0,0,.35);
+}
+.login-card .lc-head { text-align: center; margin-bottom: 22px; }
+.login-card .lc-logo {
+  width: 58px; height: 58px; margin: 0 auto 12px; border-radius: 16px;
+  display: flex; align-items: center; justify-content: center; font-size: 26px;
+  background: linear-gradient(135deg,#2e7cf6,#8b5cf6); color: #fff;
+}
+.login-card h1 { font-size: 20px; margin: 0 0 4px; }
+.login-card .lc-sub { font-size: 13px; opacity: .6; margin: 0 0 20px; }
+.login-card label { display: block; font-size: 12px; opacity: .75; margin: 12px 0 5px; }
+.login-card input {
+  width: 100%; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid var(--line, rgba(255,255,255,.14));
+  background: transparent; color: inherit; font-size: 14px; outline: none;
+}
+.login-card input:focus { border-color: #2e7cf6; }
+.login-card .lc-err { color: #f87171; font-size: 12px; min-height: 16px; margin-top: 8px; }
+.login-card .lc-btn {
+  width: 100%; margin-top: 14px; padding: 11px; border-radius: 10px; border: none;
+  background: linear-gradient(135deg,#2e7cf6,#8b5cf6); color: #fff;
+  font-size: 15px; font-weight: 600; cursor: pointer; transition: opacity .15s;
+}
+.login-card .lc-btn:disabled { opacity: .5; cursor: not-allowed; }
+.login-card .lc-tip { font-size: 11px; opacity: .5; text-align: center; margin-top: 14px; }
+
+/* ---------- 管理后台 ---------- */
+.admin-btn { color: inherit; }
+.admin-view { max-width: 980px; margin: 0 auto; padding: 20px; }
+.admin-view h2 { font-size: 22px; margin: 0 0 4px; }
+.admin-view .av-sub { font-size: 13px; opacity: .6; margin: 0 0 20px; }
+.av-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px,1fr)); gap: 12px; margin-bottom: 24px; }
+.av-card { padding: 16px; border-radius: 14px; background: var(--card, rgba(255,255,255,.04));
+  border: 1px solid var(--line, rgba(255,255,255,.08)); }
+.av-card .v { font-size: 26px; font-weight: 700; }
+.av-card .l { font-size: 12px; opacity: .6; margin-top: 4px; }
+.av-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.av-table th, .av-table td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line, rgba(255,255,255,.06)); }
+.av-table th { opacity: .55; font-weight: 500; font-size: 12px; }
+.av-table tr.clickable { cursor: pointer; }
+.av-table tr.clickable:hover td { background: rgba(255,255,255,.04); }
+.av-bars { display: flex; align-items: flex-end; gap: 2px; height: 90px; margin: 14px 0 24px; }
+.av-bars .bar { flex: 1; background: linear-gradient(180deg,#2e7cf6,#8b5cf6); border-radius: 3px 3px 0 0; min-height: 1px; }
+.av-muted { opacity: .55; }
+.av-back { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 16px; cursor: pointer; opacity: .75; font-size: 13px; }
+.av-back:hover { opacity: 1; }
 </style>
 </head>
 <body>
@@ -550,6 +606,9 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
       </div>
     </div>
     <div class="spacer"></div>
+    <button class="icon-btn" id="adminBtn" aria-label="管理后台" title="管理后台">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg>
+    </button>
     <button class="icon-btn" id="gameBtn" aria-label="玩游戏" title="和 ohmo 玩一局">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 12h4M8 10v4M15 13h.01M18 11h.01"/><rect x="2.5" y="7" width="19" height="10" rx="5"/><path d="M12 7v-1.5a1.5 1.5 0 0 1 1.5-1.5h2"/></svg>
     </button>
@@ -600,6 +659,24 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
   </div>
 </div>
 
+<!-- 登录遮罩 -->
+<div class="login-mask" id="loginMask" style="display:none">
+  <div class="login-card">
+    <div class="lc-head">
+      <div class="lc-logo">O</div>
+      <h1>ohmo</h1>
+      <p class="lc-sub">输入你的用户名与访问令牌</p>
+    </div>
+    <label for="lgUser">用户名</label>
+    <input id="lgUser" type="text" autocomplete="username" placeholder="如 alice" />
+    <label for="lgToken">访问令牌</label>
+    <input id="lgToken" type="password" autocomplete="current-password" placeholder="你的专属 token" />
+    <div class="lc-err" id="lgErr"></div>
+    <button class="lc-btn" id="lgBtn">进入</button>
+    <p class="lc-tip">令牌由管理员分发；忘记可联系站长重置。</p>
+  </div>
+</div>
+
 <script>
 "use strict";
 const $ = (s) => document.querySelector(s);
@@ -617,11 +694,14 @@ function md(text) {
   return lines.join("\n");
 }
 
-const TOKEN = localStorage.getItem("omni_token") || "";
-const API_OPTS = { headers: TOKEN ? { "Authorization": "Bearer " + TOKEN } : {} };
+function apiHeaders() {
+  const a = getAuth();
+  return a && a.token ? { "Authorization": "Bearer " + a.token } : {};
+}
 async function api(path, opts = {}) {
-  const r = await fetch(path, { ...API_OPTS, ...opts,
-    headers: { ...API_OPTS.headers, ...(opts.body ? { "Content-Type": "application/json" } : {}) } });
+  const r = await fetch(path, { ...opts,
+    headers: { ...apiHeaders(), ...(opts.body ? { "Content-Type": "application/json" } : {}) } });
+  if (r.status === 401) { clearAuth(); showLogin(); }
   if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.detail || r.statusText); }
   return r.json();
 }
@@ -630,6 +710,43 @@ const stream = $("#stream"), input = $("#input"), sendBtn = $("#sendBtn"),
       statusEl = $("#status"), statusText = $("#statusText"), avatar = $("#avatar"),
       errBar = $("#errBar"), scroller = $("#scroller");
 let USER = null, pending = false, proactiveOffset = null;
+
+/* ---------- 登录 / 身份 ---------- */
+const AUTH_KEY = "ohmo_auth";   // {username, token, is_staff}
+function getAuth() { try { return JSON.parse(localStorage.getItem(AUTH_KEY) || "null"); } catch { return null; } }
+function setAuth(a) { localStorage.setItem(AUTH_KEY, JSON.stringify(a)); }
+function clearAuth() { localStorage.removeItem(AUTH_KEY); }
+
+function showLogin() {
+  $("#loginMask").style.display = "flex";
+  $("#lgBtn").disabled = false;
+  $("#lgErr").textContent = "";
+}
+function hideLogin() { $("#loginMask").style.display = "none"; }
+
+async function doLogin(username, token) {
+  const r = await fetch(`/v1/auth/login?username=${encodeURIComponent(username)}&token=${encodeURIComponent(token)}`);
+  if (!r.ok) throw new Error("用户名或 token 无效");
+  const info = await r.json();
+  setAuth({ username: info.user_id, token, is_staff: info.is_staff });
+  return info;
+}
+
+$("#lgBtn").addEventListener("click", async () => {
+  const u = $("#lgUser").value.trim(), t = $("#lgToken").value.trim();
+  if (!u || !t) { $("#lgErr").textContent = "请填写用户名和 token"; return; }
+  $("#lgBtn").disabled = true;
+  try {
+    await doLogin(u, t);
+    location.reload();
+  } catch (e) {
+    $("#lgErr").textContent = e.message || "登录失败";
+    $("#lgBtn").disabled = false;
+  }
+});
+["lgUser", "lgToken"].forEach(id => $("#" + id).addEventListener("keydown", e => {
+  if (e.key === "Enter") $("#lgBtn").click();
+}));
 
 /* ---------- 会话（ChatGPT 式多会话） ----------
    兼容旧行为：不依赖 DATABASE_URL 也能聊（后端降级），
@@ -1659,16 +1776,126 @@ document.addEventListener("keydown", (e) => {
 
 
 
+/* ---------- 管理后台 ---------- */
+let adminOpen = false, adminUid = null;
+
+async function adminFetch(path) {
+  const r = await fetch(`/v1/admin/usage${path}`, { headers: apiHeaders() });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "请求失败");
+  return r.json();
+}
+
+function adminBar(chart) {
+  // chart: [{label, value}] 归一化成柱状（24h 时段热力用）
+  const max = Math.max(1, ...chart.map(c => c.value));
+  return `<div class="av-bars">${chart.map(c =>
+    `<div class="bar" style="height:${Math.round((c.value / max) * 100)}%" title="${c.label}:${c.value}"></div>`).join("")}</div>`;
+}
+
+async function openAdmin() {
+  adminOpen = true; adminUid = null;
+  $("#adminBtn").classList.add("active");
+  hideLogin();
+  stream.parentElement.querySelectorAll(".empty").forEach(e => e.remove());
+  stream.innerHTML = "";
+  await renderAdminOverview();
+}
+function closeAdmin() {
+  adminOpen = false; adminUid = null;
+  $("#adminBtn").classList.remove("active");
+}
+
+async function renderAdminOverview() {
+  const host = document.createElement("div");
+  host.className = "admin-view";
+  stream.appendChild(host);
+  host.innerHTML = `<h2>管理后台</h2><p class="av-sub">LLM 用量 · 峰值 · 时段分布</p><div id="avBody">加载中…</div>`;
+  try {
+    const ov = await adminFetch("/overview");
+    const users = await adminFetch("/users");
+    const hour = new Array(24).fill(0);
+    (ov.hourly || []).forEach(h => hour[h.hour] = h.calls);
+    $("#avBody").innerHTML = [
+      '<div class="av-cards">',
+      '<div class="av-card"><div class="v">' + ov.calls + '</div><div class="l">近7天调用</div></div>',
+      '<div class="av-card"><div class="v">' + ov.totalTokens.toLocaleString() + '</div><div class="l">总 token</div></div>',
+      '<div class="av-card"><div class="v">' + ov.activeUsers + '</div><div class="l">活跃用户</div></div>',
+      '<div class="av-card"><div class="v">' + ov.peakHourlyCalls + '</div><div class="l">单小时峰值</div></div>',
+      '<div class="av-card"><div class="v">' + ov.avgLatencyMs + 'ms</div><div class="l">平均延迟</div></div>',
+      '</div>',
+      '<p class="av-muted" style="font-size:12px;margin:0 0 4px">24 小时调用分布（峰值 ' + ov.peakHourlyCalls + '/h）</p>',
+      adminBar(hour.map(function(v, i) { return { label: i + "时", value: v }; })),
+      '<table class="av-table"><thead><tr><th>用户</th><th>调用</th><th>token</th><th>平均延迟</th><th>最近活跃</th></tr></thead><tbody>',
+      (users.length ? users.map(function(u) {
+        return '<tr class="clickable" data-uid="' + esc(u.user_id) + '"><td>' + esc(u.user_id) + '</td><td>' + u.calls + '</td><td>' + u.tokens.toLocaleString() + '</td><td>' + u.avgLatencyMs + 'ms</td><td class="av-muted">' + (u.lastSeen ? new Date(u.lastSeen).toLocaleString("zh-CN") : "—") + '</td></tr>';
+      }).join("") : '<tr><td colspan="5" class="av-muted">暂无用量数据</td></tr>'),
+      '</tbody></table>',
+    ].join("");
+    host.querySelectorAll("tr[data-uid]").forEach(tr =>
+      tr.addEventListener("click", () => renderAdminUser(tr.dataset.uid)));
+  } catch (e) {
+    const b = host.querySelector("#avBody") || host;
+    b.innerHTML = `<p class="av-muted">统计加载失败：${esc(e.message)}</p>`;
+  }
+}
+
+async function renderAdminUser(uid) {
+  adminUid = uid;
+  stream.innerHTML = "";
+  const host = document.createElement("div");
+  host.className = "admin-view";
+  stream.appendChild(host);
+  host.innerHTML = `<div class="av-back" id="avBack">‹ 返回</div><h2>${esc(uid)}</h2><p class="av-sub">用量详情</p><div id="avBody">加载中…</div>`;
+  $("#avBack").addEventListener("click", renderAdminOverview);
+  try {
+    const d = await adminFetch(`/users/${encodeURIComponent(uid)}`);
+    const hour = new Array(24).fill(0);
+    (d.hourly || []).forEach(h => hour[h.hour] = h.calls);
+    $("#avBody").innerHTML = [
+      '<div class="av-cards">',
+      '<div class="av-card"><div class="v">' + d.calls + '</div><div class="l">调用次数</div></div>',
+      '<div class="av-card"><div class="v">' + d.totalTokens.toLocaleString() + '</div><div class="l">总 token</div></div>',
+      '<div class="av-card"><div class="v">' + d.avgLatencyMs + 'ms</div><div class="l">平均延迟</div></div>',
+      '</div>',
+      '<p class="av-muted" style="font-size:12px">按类型</p>',
+      '<table class="av-table"><tbody>',
+      ((d.byType || []).length ? d.byType.map(function(t) {
+        return '<tr><td>' + esc(t.type) + '</td><td>' + t.calls + '</td><td>' + t.tokens.toLocaleString() + ' token</td></tr>';
+      }).join("") : "<tr><td class='av-muted'>无</td></tr>"),
+      '</tbody></table>',
+      '<p class="av-muted" style="font-size:12px;margin-top:14px">24 小时分布</p>',
+      adminBar(hour.map(function(v, i) { return { label: i + "时", value: v }; })),
+      '<p class="av-muted" style="font-size:12px">最近请求</p>',
+      '<table class="av-table"><thead><tr><th>时间</th><th>类型</th><th>模型</th><th>prompt/complete</th><th>延迟</th></tr></thead><tbody>',
+      ((d.recent || []).length ? d.recent.map(function(r) {
+        return '<tr><td class="av-muted">' + new Date(r.createdAt).toLocaleString("zh-CN") + '</td><td>' + esc(r.type) + '</td><td class="av-muted">' + esc(r.model || "—") + '</td><td>' + r.promptTokens + '/' + r.completionTokens + '</td><td>' + r.latencyMs + 'ms</td></tr>';
+      }).join("") : "<tr><td colspan='5' class='av-muted'>暂无</td></tr>"),
+      '</tbody></table>',
+    ].join("");
+  } catch (e) {
+    $("#avBody").innerHTML = `<p class="av-muted">详情加载失败：${esc(e.message)}</p>`;
+  }
+}
+
+async function toggleAdmin() {
+  if (adminOpen) { closeAdmin(); stream.innerHTML = ""; emptyState(); return; }
+  // 通过身份校验确保是站长
+  const a = getAuth();
+  if (!a || !a.is_staff) { showErr("需要站长权限"); return; }
+  await openAdmin();
+}
+$("#adminBtn").addEventListener("click", toggleAdmin);
+
 /* ---------- 启动 ---------- */
 (async function boot() {
+  const auth = getAuth();
+  if (!auth || !auth.username || !auth.token) { showLogin(); return; }
   try {
-    let users = await api("/v1/users");
-    users = Array.isArray(users) ? users : [];
-    if (!users.length) {
-      await api("/v1/users", { method: "POST", body: JSON.stringify({ user_id: "toolsfox" }) });
-      users = await api("/v1/users");
-    }
-    USER = users[0];
+    // 校验身份并加载该用户的会话
+    const info = await api(`/v1/auth/login?username=${encodeURIComponent(auth.username)}&token=${encodeURIComponent(auth.token)}`);
+    USER = { user_id: info.user_id, display_name: info.display_name, is_staff: !!info.is_staff };
+    if (USER.is_staff) $("#adminBtn").style.display = "inline-flex";
+    else $("#adminBtn").style.display = "none";
     /* 会话优先：有 PG 会话则自动进入最近一个，无则退回旧的平铺历史 */
     try {
       const convs = await api(convUrl(""));
@@ -1704,6 +1931,7 @@ document.addEventListener("keydown", (e) => {
     await pollProactive(true); // 同步偏移，不渲染历史主动消息
     setStatus("", hist.messages.length ? "在线" : "在线 · 和他打个招呼吧");
   } catch (e) {
+    if (String(e.message).includes("401") || e.status === 401) { showLogin(); return; }
     setStatus("", "连接失败");
     showErr(`无法连接后端：${e.message}。请确认 server.py 已启动。`);
     emptyState(true);

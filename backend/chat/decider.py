@@ -127,11 +127,13 @@ class ReplyDecider:
         recent: list[dict[str, str]],
         latest: str,
         seconds_since_last_reply: float,
+        user_id: str | None = None,
     ) -> dict[str, Any]:
         """对最新用户消息做回复时机决策。
 
         recent: 最近对话 [{"role": "user"|"assistant", "content": ...}]（不含 latest）
         latest: 最新用户消息
+        user_id: 可选，用于用量审计（record_usage）。
         返回 {"decision", "reason", "nudge_text"}
         """
         transcript = "\n".join(
@@ -145,6 +147,8 @@ class ReplyDecider:
             f"最近对话：\n{transcript or '(无)'}"
         )
         model = getenv("CHAT_MODEL", "deepseek-v4-flash")
+        import time as _t
+        _t0 = _t.monotonic()
         try:
             resp = self._client.chat.completions.create(
                 model=model,
@@ -163,6 +167,19 @@ class ReplyDecider:
                 "reason": f"决策 API 调用失败，降级立即回复: {exc}",
                 "nudge_text": None,
             }
+        _latency = int((_t.monotonic() - _t0) * 1000)
+        _usage = getattr(resp, "usage", None)
+        if user_id:
+            try:
+                import usage as usage_mod
+                usage_mod.record_usage(
+                    user_id, "decider", model=model,
+                    prompt_tokens=int(getattr(_usage, "prompt_tokens", 0) or 0),
+                    completion_tokens=int(getattr(_usage, "completion_tokens", 0) or 0),
+                    latency_ms=_latency,
+                )
+            except Exception:
+                pass
         try:
             choice = resp.choices[0] if getattr(resp, "choices", None) else None
             content = getattr(choice.message, "content", None) if choice else None

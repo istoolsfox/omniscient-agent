@@ -84,6 +84,7 @@ class MultiUserChatService:
                 recent=sess.recent[-8:],
                 latest=message,
                 seconds_since_last_reply=gap,
+                user_id=user.user_id,
             )
             mode = decision["decision"]
 

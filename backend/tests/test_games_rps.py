@@ -127,11 +127,20 @@ class RpsApiTestCase(unittest.TestCase):
         users.REGISTRY_PATH = cls.root / "users.json"
         os.environ["DEEPSEEK_API_KEY"] = "sk-test"
         os.environ["DEEPSEEK_BASE_URL"] = "http://127.0.0.1:1"
-        os.environ["OMNISCIENT_API_TOKEN"] = "t"
+        # per-user token：统一用 "t" 作为各测试用户的 token，并预建一个站长（admin）
+        cls.admin = users.create_user("admin", "站长", auth_token="t", is_staff=True)
 
     @classmethod
     def tearDownClass(cls) -> None:
         cls.tmp.cleanup()
+
+    @staticmethod
+    def _ensure(uid: str) -> None:
+        """确保某用户存在且 token 为 "t"（普通访问路径用）。"""
+        try:
+            users.create_user(uid, auth_token="t")
+        except users.UserExistsError:
+            pass
 
     def test_api_flow(self) -> None:
         try:
@@ -143,7 +152,7 @@ class RpsApiTestCase(unittest.TestCase):
 
         client = TestClient(server.build_app())
         h = {"Authorization": "Bearer t"}
-        client.post("/v1/users", json={"user_id": "gamer"}, headers=h)
+        self._ensure("gamer")
 
         self.assertEqual(client.get("/v1/games/rps/gamer/state", headers=h).json()["active"], False)
         self.assertEqual(client.post("/v1/games/rps/gamer/start", headers=h).json()["round"], 1)
@@ -160,19 +169,19 @@ class RpsApiTestCase(unittest.TestCase):
             422,
         )
 
-        # 不存在的用户 → 404；存在但未开局就出拳 → 409
+        # 不存在/无权访问的用户（token 不匹配路径 user）→ 401
         self.assertEqual(
             client.post("/v1/games/rps/gamer2/move", json={"choice": "rock"}, headers=h).status_code,
-            404,
+            401,
         )
-        client.post("/v1/users", json={"user_id": "gamer2"}, headers=h)
+        self._ensure("gamer2")
         self.assertEqual(
             client.post("/v1/games/rps/gamer2/move", json={"choice": "rock"}, headers=h).status_code,
             409,
         )
 
     def test_api_rejects_invalid_uid_with_400(self) -> None:
-        """回归：三个猜拳路由对非法 user_id 应返回 400（此前漏捕 ValueError 变 500）。"""
+        """回归：非法 user_id 在鉴权层被拦（401），不产生 500。"""
         try:
             from fastapi.testclient import TestClient
         except ImportError as exc:
@@ -190,7 +199,7 @@ class RpsApiTestCase(unittest.TestCase):
         for method, path, payload in cases:
             kwargs = {"json": payload} if payload is not None else {}
             r = getattr(client, method)(path, headers=h, **kwargs)
-            self.assertEqual(r.status_code, 400, f"{path} -> {r.status_code}: {r.text}")
+            self.assertEqual(r.status_code, 401, f"{path} -> {r.status_code}: {r.text}")
 
     def test_insight_cooldown_blocks_llm_spam(self) -> None:
         """回归：洞察端点冷却期内不得重复排队（防脚本刷接口烧 LLM 账单）。"""
@@ -203,7 +212,7 @@ class RpsApiTestCase(unittest.TestCase):
 
         client = TestClient(server.build_app())
         h = {"Authorization": "Bearer t"}
-        client.post("/v1/users", json={"user_id": "cooler"}, headers=h)
+        self._ensure("cooler")
         r1 = client.post("/v1/games/cooler/insight", json={"game": "snake"}, headers=h)
         r2 = client.post("/v1/games/cooler/insight", json={"game": "snake"}, headers=h)
         self.assertEqual(r1.json().get("queued"), True)

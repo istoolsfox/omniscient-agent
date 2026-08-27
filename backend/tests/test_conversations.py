@@ -176,11 +176,15 @@ class ServerConversationEndpointTestCase(unittest.TestCase):
 
         cls.app = server.build_app()
         cls.client = TestClient(cls.app)
-        cls.headers = {"Authorization": "Bearer test-token"}
 
-        # 建两个用户做越权验证
-        cls.client.post("/v1/users", json={"user_id": "alice"}, headers=cls.headers)
-        cls.client.post("/v1/users", json={"user_id": "bob"}, headers=cls.headers)
+        # per-user token：直建用户（admin 站长 + alice/bob 普通）
+        cls.admin = users.create_user("admin", "站长", auth_token="admin-token", is_staff=True)
+        cls.admin_headers = {"Authorization": "Bearer admin-token"}
+        cls.alice = users.create_user("alice", "Alice", auth_token="alice-token")
+        cls.bob = users.create_user("bob", "Bob", auth_token="bob-token")
+        cls.alice_headers = {"Authorization": "Bearer alice-token"}
+        cls.bob_headers = {"Authorization": "Bearer bob-token"}
+        cls.headers = cls.alice_headers  # 兼容旧引用（大部分用例操作 alice）
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -217,15 +221,20 @@ class ServerConversationEndpointTestCase(unittest.TestCase):
         self.assertEqual(len(d["messages"]), 2)
         self.assertEqual(d["messages"][0]["role"], "user")
 
-        # 越权：bob 读 alice 的会话
+        # 越权：bob（自己的 token）访问 alice 的会话 → 404（会话归属校验）
         self.assertEqual(
-            self.client.get(f"/v1/conversations/bob/{conv_id}", headers=self.headers).status_code,
+            self.client.get(f"/v1/conversations/bob/{conv_id}", headers=self.bob_headers).status_code,
             404,
         )
-        # 越权：bob 删 alice 的会话
+        # 越权：bob 删 alice 的会话 → 404
         self.assertEqual(
-            self.client.delete(f"/v1/conversations/bob/{conv_id}", headers=self.headers).status_code,
+            self.client.delete(f"/v1/conversations/bob/{conv_id}", headers=self.bob_headers).status_code,
             404,
+        )
+        # 用 alice 的 token 打开 bob 的路径 → 401（token 与路径 user 不匹配）
+        self.assertEqual(
+            self.client.get("/v1/conversations/bob", headers=self.headers).status_code,
+            401,
         )
         # 无 token
         self.assertEqual(self.client.get("/v1/conversations/alice").status_code, 401)
@@ -241,10 +250,10 @@ class ServerConversationEndpointTestCase(unittest.TestCase):
         )
         self.assertEqual(sr.status_code, 200)
         self.assertTrue(any(item["id"] == conv_id for item in sr.json()))
-        # 越权搜索
+        # 用 alice 的 token 访问 bob 的搜索 → 401（token 与路径 user 不匹配）
         self.assertEqual(
             self.client.get("/v1/conversations/bob/search?q=x", headers=self.headers).status_code,
-            200,
+            401,
         )
 
     def test_chat_without_pg_graceful(self) -> None:

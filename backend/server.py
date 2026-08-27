@@ -32,7 +32,7 @@ if _BACKEND_DIR not in sys.path:
 from config import getenv  # noqa: E402
 
 try:
-    from fastapi import Depends, FastAPI, HTTPException
+    from fastapi import Depends, FastAPI, HTTPException, Request
     from fastapi.responses import FileResponse, JSONResponse
     from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
     from pydantic import BaseModel, Field
@@ -67,9 +67,59 @@ def _host_of(header_value: str) -> str:
     return v
 
 
+def _resolve_user_id(request: Request) -> str | None:
+    """从路径参数提取 user_id（普通用户资源端点）。无则 None。"""
+    return (request.path_params or {}).get("user_id")
+
+
+def _auth(request: Request) -> None:
+    """普通用户鉴权：校验 Bearer token 属于路径中的 user_id。
+
+    - 路径含 user_id → 校验该 user 的 token（A 的 token 打不开 B 的路径）。
+    - 路径不含 user_id 的开放接口（/health/登录）不带此依赖。
+    """
+    target = _resolve_user_id(request)
+    if target is None:
+        return
+    authz = request.headers.get("authorization") or ""
+    token = authz[7:].strip() if authz.lower().startswith("bearer ") else ""
+    if not token:
+        raise HTTPException(status_code=401, detail="缺少 token")
+    import users  # noqa: PLC0415
+
+    try:
+        users.authenticate(target, token)
+    except (ValueError, users.UserNotFoundError):
+        raise HTTPException(status_code=401, detail="无效的 token 或无权访问该用户")
+
+
+def _staff_auth(request: Request) -> None:
+    """站长鉴权（管理端）：校验 Bearer token 属于某个 is_staff 用户。"""
+    authz = request.headers.get("authorization") or ""
+    token = authz[7:].strip() if authz.lower().startswith("bearer ") else ""
+    if not token:
+        raise HTTPException(status_code=401, detail="缺少 token")
+    import users  # noqa: PLC0415
+
+    try:
+        for u in users.list_users():
+            if not u.is_staff:
+                continue
+            try:
+                users.authenticate(u.user_id, token)
+                return
+            except ValueError:
+                continue
+    except Exception:
+        pass
+    raise HTTPException(status_code=403, detail="需要站长权限")
+
+
 class UserCreate(BaseModel):
     user_id: str = Field(..., min_length=1, max_length=64)
     display_name: str = Field(default="", max_length=64)
+    auth_token: str | None = Field(default=None, max_length=128)
+    is_staff: bool = Field(default=False)
 
 
 class ChatRequest(BaseModel):
@@ -138,6 +188,8 @@ def run_sediment(user, conv_id: str) -> dict[str, Any]:
     recent_n = int(getenv("CONTEXT_RECENT_MESSAGES", "12"))
 
     def _chat(prompt_sys: str, body: str, max_tokens: int = 500) -> str:
+        import time as _t
+        _t0 = _t.monotonic()
         r = client.chat.completions.create(
             model=model,
             messages=[{"role": "system", "content": prompt_sys},
@@ -145,6 +197,18 @@ def run_sediment(user, conv_id: str) -> dict[str, Any]:
             max_tokens=max_tokens,
             temperature=0.3,
         )
+        try:
+            import usage as usage_mod
+            _u = getattr(r, "usage", None)
+            usage_mod.record_usage(
+                user.user_id, "sediment", model=model,
+                prompt_tokens=int(getattr(_u, "prompt_tokens", 0) or 0),
+                completion_tokens=int(getattr(_u, "completion_tokens", 0) or 0),
+                latency_ms=int((_t.monotonic() - _t0) * 1000),
+                detail="rolling-summary-or-fact-extract",
+            )
+        except Exception:
+            pass
         return (r.choices[0].message.content or "").strip()
 
     # ---- 滚动摘要：取最近 recent_n 条之前的所有旧消息 ----
@@ -230,49 +294,70 @@ def build_app() -> FastAPI:
 
     @app.middleware("http")
     async def _local_host_guard(request, call_next):
-        # 仅在"无鉴权模式"（未配置 token）下启用：本机开发服务只接受本机 Host，
-        # 防止恶意网页通过 DNS rebinding / 跨站请求驱动这些无鉴权接口。
-        if not getenv("OMNISCIENT_API_TOKEN"):
-            raw = request.headers.get("host") or ""
-            extra = {h.strip() for h in getenv("OMNISCIENT_ALLOWED_HOSTS").split(",") if h.strip()}
-            if _host_of(raw) not in (LOCAL_HOSTS | extra):
-                return JSONResponse(
-                    {"detail": f"Host {raw!r} 不被允许（未配置 OMNISCIENT_API_TOKEN 时仅限本机访问）"},
-                    status_code=403,
-                )
+        # 防 CSRF/DNS rebinding：仅信任配置的 Host（默认本机；线上用 OMNISCIENT_ALLOWED_HOSTS 放开）。
+        # per-user token 是应用层鉴权，二者叠加以防跨站驱动。
+        raw = request.headers.get("host") or ""
+        extra = {h.strip() for h in getenv("OMNISCIENT_ALLOWED_HOSTS").split(",") if h.strip()}
+        if _host_of(raw) not in (LOCAL_HOSTS | extra):
+            return JSONResponse(
+                {"detail": f"Host {raw!r} 不被允许（用 OMNISCIENT_ALLOWED_HOSTS 配置你的域名）"},
+                status_code=403,
+            )
         return await call_next(request)
 
-    def _auth(cred: HTTPAuthorizationCredentials | None = Depends(security)) -> None:
-        token = getenv("OMNISCIENT_API_TOKEN")
-        if token and (
-            cred is None
-            or not secrets.compare_digest(str(cred.credentials), str(token))
-        ):
-            raise HTTPException(status_code=401, detail="无效或缺失的 token")
+    @app.get("/v1/auth/login")
+    def login_probe(username: str = "", token: str = "") -> dict[str, Any]:
+        """登录探测：username + token 校验，成功返回用户身份（供前端进入）。"""
+        import users
+        try:
+            u = users.authenticate(username, token)
+        except Exception:
+            raise HTTPException(status_code=401, detail="用户名或 token 无效")
+        return {"user_id": u.user_id, "display_name": u.display_name, "is_staff": u.is_staff}
 
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
     @app.post("/v1/users", status_code=201)
-    def create_user_endpoint(payload: UserCreate, _: None = Depends(_auth)) -> dict[str, Any]:
+    def create_user_endpoint(payload: UserCreate, _: None = Depends(_staff_auth)) -> dict[str, Any]:
+        """站长创建用户（邀请制），返回该用户 token 供线下分发。"""
         try:
-            user = create_user(payload.user_id, payload.display_name)
+            user = create_user(payload.user_id, payload.display_name, auth_token=payload.auth_token,
+                               is_staff=payload.is_staff)
         except UserExistsError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
-        return {"user_id": user.user_id, "display_name": user.display_name, "home": str(user.home)}
+        # 新 token 明文仅在此返回一次（注册表只存哈希）
+        return {"user_id": user.user_id, "display_name": user.display_name,
+                "home": str(user.home), "token": user.auth_token, "is_staff": user.is_staff}
+
+    @app.post("/v1/users/{user_id}/token")
+    def reset_user_token_endpoint(user_id: str, is_staff: bool | None = None,
+                                  _: None = Depends(_staff_auth)) -> dict[str, Any]:
+        """站长重置某用户 token（返回新明文）。"""
+        import users as users_mod
+        try:
+            plain = users_mod.reset_user_token(user_id, is_staff=is_staff)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {"user_id": user_id, "token": plain}
 
     @app.get("/v1/users")
-    def list_users_endpoint(_: None = Depends(_auth)) -> list[dict[str, str]]:
+    def list_users_endpoint(_: None = Depends(_staff_auth)) -> list[dict[str, Any]]:
+        import users as users_mod
         return [
-            {"user_id": u.user_id, "display_name": u.display_name, "created_at": u.created_at}
+            {"user_id": u.user_id, "display_name": u.display_name,
+             "created_at": u.created_at, "is_staff": u.is_staff,
+             "has_token": bool(users_mod.user_hashed_token(u.user_id))}
             for u in list_users()
         ]
 
     @app.delete("/v1/users/{user_id}")
-    def delete_user_endpoint(user_id: str, remove_data: bool = False, _: None = Depends(_auth)) -> dict[str, Any]:
+    def delete_user_endpoint(user_id: str, remove_data: bool = False, _: None = Depends(_staff_auth)) -> dict[str, Any]:
         try:
             delete_user(user_id, remove_data=remove_data)
         except UserNotFoundError as exc:
@@ -280,6 +365,48 @@ def build_app() -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         return {"deleted": user_id, "data_removed": remove_data}
+
+    # ---------- 管理后台：用量统计（站长） ----------
+
+    @app.get("/v1/admin/usage/overview")
+    def admin_usage_overview(days: int = 7, _: None = Depends(_staff_auth)) -> dict[str, Any]:
+        import usage as usage_mod
+
+        if not conversations_enabled():
+            raise HTTPException(status_code=503, detail="统计未启用（未配置 DATABASE_URL）")
+        return usage_mod.overview(days=days)
+
+    @app.get("/v1/admin/usage/users")
+    def admin_usage_users(days: int = 7, _: None = Depends(_staff_auth)) -> list[dict[str, Any]]:
+        import usage as usage_mod
+
+        if not conversations_enabled():
+            raise HTTPException(status_code=503, detail="统计未启用（未配置 DATABASE_URL）")
+        usage_map = {u["user_id"]: u for u in usage_mod.per_user(days=days)}
+        # 合并注册表全部用户：无用量的补零（管理员能看到"谁还没用过"）
+        out = []
+        for u in list_users():
+            row = usage_map.get(u.user_id, {"calls": 0, "tokens": 0, "avgLatencyMs": 0, "lastSeen": None})
+            row = dict(row)
+            row["user_id"] = u.user_id
+            row["display_name"] = u.display_name
+            row["is_staff"] = u.is_staff
+            out.append(row)
+        return out
+
+    @app.get("/v1/admin/usage/users/{user_id}")
+    def admin_usage_user_detail(user_id: str, days: int = 7, _: None = Depends(_staff_auth)) -> dict[str, Any]:
+        import usage as usage_mod
+
+        if not conversations_enabled():
+            raise HTTPException(status_code=503, detail="统计未启用（未配置 DATABASE_URL）")
+        try:
+            get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return usage_mod.user_detail(user_id, days=days)
 
     # ---------- 会话管理（PostgreSQL） ----------
 

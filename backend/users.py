@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import sys
 import threading
 from contextlib import contextmanager
@@ -31,6 +32,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
+from secrets import token_urlsafe
+from hashlib import sha256
 
 try:
     import fcntl
@@ -73,6 +76,23 @@ class User:
     display_name: str
     home: Path
     created_at: str
+    # 每用户独立访问 token（邀请制登录）；is_staff 标记站长（可进管理后台）
+    auth_token: str = ""
+    is_staff: bool = False
+
+    def token_ref(self) -> str:
+        """token 的 sha256 引用（注册表不存明文,便于常量时间比对）。"""
+        return sha256(self.auth_token.encode("utf-8")).hexdigest() if self.auth_token else ""
+
+
+def _make_token() -> str:
+    """生成安全随机的用户访问 token（43 字符 base64url）。"""
+    return token_urlsafe(32)
+
+
+def hash_token(token: str) -> str:
+    """明文 token → 注册表存储引用（不可逆）。"""
+    return sha256(token.encode("utf-8")).hexdigest()
 
 
 def validate_user_id(user_id: str) -> str:
@@ -133,8 +153,12 @@ def _provision_home(home: Path, soul_text: str | None, user_text: str | None) ->
 
 
 def create_user(user_id: str, display_name: str = "", *, soul_text: str | None = None,
-                user_text: str | None = None) -> User:
-    """创建用户并初始化沙箱。重复创建抛 UserExistsError。"""
+                user_text: str | None = None, auth_token: str | None = None,
+                is_staff: bool = False) -> User:
+    """创建用户并初始化沙箱。重复创建抛 UserExistsError。
+
+    auth_token 不传则自动生成；传入明文则存其哈希（注册表不落明文）。
+    """
     user_id = validate_user_id(user_id)
     with _REGISTRY_LOCK:
         reg = _read_registry_unlocked()
@@ -143,13 +167,17 @@ def create_user(user_id: str, display_name: str = "", *, soul_text: str | None =
         home = OMNISCIENT_ROOT / "users" / user_id
         _provision_home(home, soul_text, user_text)
         created_at = _now()
+        plain = auth_token or _make_token()
         reg[user_id] = {
             "display_name": display_name or user_id,
             "created_at": created_at,
             "home": str(home),
+            "token_hash": hash_token(plain),
+            "is_staff": bool(is_staff),
         }
         _write_registry_unlocked(reg)
-    return User(user_id=user_id, display_name=display_name or user_id, home=home, created_at=created_at)
+    return User(user_id=user_id, display_name=display_name or user_id, home=home,
+                created_at=created_at, auth_token=plain, is_staff=bool(is_staff))
 
 
 def get_user(user_id: str) -> User:
@@ -178,7 +206,45 @@ def get_user(user_id: str) -> User:
         display_name=entry.get("display_name") or user_id,
         home=Path(raw_home),
         created_at=entry.get("created_at") or "",
+        is_staff=bool(entry.get("is_staff", False)),
     )
+
+
+def authenticate(user_id: str, token: str) -> User:
+    """登录校验：user_id + 明文 token，比对注册表哈希（常量时间）。
+
+    成功返回该用户（不含明文 token）；失败抛 ValueError。
+    """
+    user = get_user(user_id)
+    want = hash_token(token)
+    stored = user_hashed_token(user_id)
+    if not stored or not secrets.compare_digest(want, stored):
+        raise ValueError("无效的 token")
+    return user
+
+
+def user_hashed_token(user_id: str) -> str:
+    """取某用户注册表里的 token 哈希（不存在返回空）。"""
+    user_id = validate_user_id(user_id)
+    with _REGISTRY_LOCK:
+        reg = _read_registry_unlocked()
+        entry = reg.get(user_id)
+    return str(entry.get("token_hash", "")) if entry else ""
+
+
+def reset_user_token(user_id: str, *, is_staff: bool | None = None) -> str:
+    """重置某用户 token（返回全新明文，仅此次可见）。可顺带改 is_staff。"""
+    user_id = validate_user_id(user_id)
+    plain = _make_token()
+    with _REGISTRY_LOCK:
+        reg = _read_registry_unlocked()
+        if user_id not in reg:
+            raise UserNotFoundError(f"用户 {user_id} 不存在")
+        reg[user_id]["token_hash"] = hash_token(plain)
+        if is_staff is not None:
+            reg[user_id]["is_staff"] = bool(is_staff)
+        _write_registry_unlocked(reg)
+    return plain
 
 
 def ensure_user(user_id: str, display_name: str = "") -> User:

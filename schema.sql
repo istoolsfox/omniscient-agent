@@ -24,3 +24,18 @@ CREATE TABLE IF NOT EXISTS messages (
 
 CREATE INDEX IF NOT EXISTS idx_conv_user ON conversations(user_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conversation_id, id);
+
+-- LLM 用量审计（管理后台统计）
+CREATE TABLE IF NOT EXISTS llm_usage (
+  id UUID PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  usage_type TEXT NOT NULL,           -- decider/sediment/proactive/chat/insight/evolution
+  model TEXT NOT NULL DEFAULT '',
+  prompt_tokens INTEGER NOT NULL DEFAULT 0,
+  completion_tokens INTEGER NOT NULL DEFAULT 0,
+  latency_ms INTEGER NOT NULL DEFAULT 0,
+  detail TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_usage_user ON llm_usage(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_usage_created ON llm_usage(created_at);

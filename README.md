@@ -134,6 +134,36 @@ pip install -r backend/requirements.txt   # 新增 psycopg[binary,pool]
 - 越权隔离：所有会话操作校验 user_id，他人会话一律 404
 - **总结沉淀**：每 N 条用户消息后台触发（滚动摘要 ≤200 字 + 稳定事实提取），事实经 OpenHarness 分层记忆写入用户记忆桶（`memory_type='user'`，签名去重），无 OpenHarness 时降级 `pending_facts` 表
 
+### 登录鉴权（邀请制，多用户）
+
+项目从"单用户直进"升级为**每用户独立 token 的登录制**，适配公网部署：
+
+- **每用户一个 token**：`create_user(user_id, auth_token="...")` 生成，注册表只存 sha256 哈希（`users.py`），创建时明文仅返回一次供站长分发
+- **前端登录遮罩**：打开即要求 用户名+token；token 存 `localStorage`（`ohmo_auth`）；错误 token 显示提示
+- **越权隔离**：每个请求 Bearer token 必须属于路径中的 user_id（A 的 token 打不开 B 的路径，401）
+- **站长角色**：`is_staff=True` 用户可见顶部"管理后台"按钮
+
+```bash
+# 管理员创建一个用户并取回 token（token 仅显示一次，线下发给对方）
+curl -X POST -H "Authorization: Bearer <站长token>" \
+  http://localhost:8000/v1/users -d '{"user_id":"alice","display_name":"Alice"}'
+# → {"user_id":"alice","token":"xxxx","is_staff":false}
+# 重置某用户 token：
+curl -X POST -H "Authorization: Bearer <站长token>" http://localhost:8000/v1/users/alice/token
+# 登录探测：
+curl "http://localhost:8000/v1/auth/login?username=alice&token=xxxx"
+```
+
+### 管理后台（用量统计）
+
+站长在界面右上角"管理后台"查看 LLM 用量（接口均需站长 token）：
+
+- `GET /v1/admin/usage/overview`：平台总览（调用数 / 总 token / 活跃用户 / 单小时峰值 / 平均延迟 / 24h 分布 / 近 N 天趋势）
+- `GET /v1/admin/usage/users`：按用户列表（含零用量用户补零，能看到"谁还没用过"）
+- `GET /v1/admin/usage/users/{user_id}`：单用户详情（按类型 / 24h 热力 / 最近请求明细）
+
+用量来源：所有后端可观测的 LLM 调用（回复时机决策 decider / 总结沉淀 sediment / 主动关怀 proactive）落 `llm_usage` 表逐条审计；主对话（ohmo CLI subprocess）以次数+时长计入（token 后端拿不到，见会话存储配置）。
+
 ### 拟人化感知层（awareness）
 
 `backend/awareness.py` 提供三块纯函数感知，喂给主动性关怀以贴合语气：

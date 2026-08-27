@@ -400,6 +400,7 @@ def generate_message(
     fallback: str = "",
     *,
     awareness: dict[str, Any] | None = None,
+    user_id: str | None = None,
 ) -> tuple[bool, str]:
     """调用 LLM 生成一句主动关怀；(成功?, 文本)。失败返回降级模板。
 
@@ -445,6 +446,18 @@ def generate_message(
             max_tokens=80,
             extra_body={"thinking": {"type": "disabled"}},
         )
+        try:
+            import usage as usage_mod
+            _u = getattr(resp, "usage", None)
+            usage_mod.record_usage(
+                user_id or getenv("OMNISCIENT_USER", "unknown"), "proactive",
+                model=model or getenv("CHAT_MODEL", "deepseek-v4-flash"),
+                prompt_tokens=int(getattr(_u, "prompt_tokens", 0) or 0),
+                completion_tokens=int(getattr(_u, "completion_tokens", 0) or 0),
+                detail=f"trigger={trigger}",
+            )
+        except Exception:
+            pass
         choice = resp.choices[0] if getattr(resp, "choices", None) else None
         text = (getattr(choice.message, "content", None) or "").strip() if choice else ""
         text = text.strip().strip('"').strip("'")
@@ -493,7 +506,8 @@ def read_outbox(user_home: Path, since_line: int = 0) -> tuple[list[dict], int]:
 
 
 def run_cycle_for_user(user_home: Path, *, api_key: str, now: datetime | None = None,
-                       generate: Callable[..., tuple[bool, str]] | None = None) -> dict | None:
+                       generate: Callable[..., tuple[bool, str]] | None = None,
+                       user_id: str | None = None) -> dict | None:
     """对一个用户跑一次调度判定；发了消息返回摘要，没发返回 None。
 
     generate 参数供测试注入假生成器。
@@ -516,9 +530,10 @@ def run_cycle_for_user(user_home: Path, *, api_key: str, now: datetime | None = 
     gen = generate or generate_message
     _awareness = _compute_awareness(user_home, now)
     try:
-        ok, text = gen(trigger, persona, api_key=api_key, fallback=fallback, awareness=_awareness)
+        ok, text = gen(trigger, persona, api_key=api_key, fallback=fallback,
+                       awareness=_awareness, user_id=user_id)
     except TypeError:
-        # 测试注入的生成器可能不接受 awareness 参数 → 退回原签名
+        # 测试注入的生成器可能不接受 awareness/user_id 参数 → 退回原签名
         try:
             ok, text = gen(trigger, persona, api_key=api_key, fallback=fallback)
         except Exception:
@@ -577,7 +592,8 @@ def run_once(api_key: str, *, now_fn: Callable[[], datetime] | None = None) -> l
     sent = []
     for user in list_users():
         try:
-            result = run_cycle_for_user(user.home, api_key=api_key, now=now_fn())
+            result = run_cycle_for_user(user.home, api_key=api_key, now=now_fn(),
+                                        user_id=user.user_id)
             if result:
                 result["user"] = user.user_id
                 sent.append(result)
