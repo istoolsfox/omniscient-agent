@@ -15,6 +15,13 @@ for _p in (_BACKEND_DIR, _CHAT_DIR):
 
 from decider import ReplyDecider, _parse_decision  # noqa: E402
 
+# 长且无倾诉标记的普通消息：确保不被启发式快路径（长度<=50 且 heuristic<0.2）截走，
+# 从而真正走到"决策模型"分支，用于测试 LLM 失败/垃圾输出时的降级逻辑。
+_LONG_PLAIN_MSG = (
+    "这是一条特别长的普通用户消息，用来确认它不会被启发式快路径命中，"
+    "所以它的字符长度必须远远超过五十个字，从而真正走到决策模型分支去生成判断结果。"
+)
+
 
 class _FakeMessage:
     def __init__(self, content: str) -> None:
@@ -111,20 +118,46 @@ class DecideFallbackTests(unittest.TestCase):
 
     def test_garbage_falls_back_to_reply_now(self) -> None:
         decider = self._decider("我不是 JSON")
-        result = decider.decide(recent=[], latest="你好", seconds_since_last_reply=0)
+        result = decider.decide(
+            recent=[], latest=_LONG_PLAIN_MSG, seconds_since_last_reply=0
+        )
         self.assertEqual(result["decision"], "reply_now")
         self.assertIn("解析失败", result["reason"])
 
     def test_empty_response_falls_back(self) -> None:
         decider = self._decider("")
-        result = decider.decide(recent=[], latest="你好", seconds_since_last_reply=0)
+        result = decider.decide(
+            recent=[], latest=_LONG_PLAIN_MSG, seconds_since_last_reply=0
+        )
         self.assertEqual(result["decision"], "reply_now")
 
     def test_api_error_falls_back(self) -> None:
         decider = ReplyDecider(api_key="test-key", client=_RaisingOpenAI())
-        result = decider.decide(recent=[], latest="你好", seconds_since_last_reply=0)
+        result = decider.decide(
+            recent=[], latest=_LONG_PLAIN_MSG, seconds_since_last_reply=0
+        )
         self.assertEqual(result["decision"], "reply_now")
         self.assertIn("API 调用失败", result["reason"])
+
+
+class FastPathTests(unittest.TestCase):
+    def test_plain_short_message_skips_llm(self) -> None:
+        """短且无倾诉标记的普通消息直接 reply_now，不触碰模型（走快路径）。"""
+        decider = ReplyDecider(api_key="test-key", client=_RaisingOpenAI())
+        result = decider.decide(recent=[], latest="你好", seconds_since_last_reply=0)
+        self.assertEqual(result["decision"], "reply_now")
+        self.assertIn("快路径", result["reason"])
+
+    def test_venting_message_still_uses_llm(self) -> None:
+        """含倾诉倾向的消息仍走决策模型（不被快路径截走）。"""
+        decider = ReplyDecider(
+            api_key="test-key",
+            client=_FakeOpenAI('{"decision": "listening", "reason": "在倾诉", "nudge_text": null}'),
+        )
+        result = decider.decide(
+            recent=[], latest="唉，最近真的好累压力好大", seconds_since_last_reply=0
+        )
+        self.assertEqual(result["decision"], "listening")
 
 
 if __name__ == "__main__":

@@ -140,6 +140,15 @@ class ReplyDecider:
             f"{'用户' if m['role'] == 'user' else 'AI'}: {m['content']}" for m in recent[-8:]
         )
         heuristic = _quick_heuristic(latest)
+        # 快速路径：普通对话（无倾诉标记且不长）直接 reply_now，完全跳过决策模型调用。
+        # 类人设计的核心是"倾诉时倾听"；普通问答/寒暄本来就要立即回。
+        # 省掉这一次 LLM 往返，是回复慢的最直接削减点之一。
+        if heuristic < 0.2 and len(latest) <= 50:
+            return {
+                "decision": "reply_now",
+                "reason": "启发式快路径：普通对话，立即回复（未调用决策模型）",
+                "nudge_text": None,
+            }
         user_payload = (
             f"距上次 AI 回应约 {int(seconds_since_last_reply)} 秒\n"
             f"最新用户消息（长度 {len(latest)} 字）：{latest}\n"

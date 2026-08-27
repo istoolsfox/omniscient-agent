@@ -68,10 +68,20 @@ def _ohmo_available() -> bool:
 
 
 def run_ohmo(prompt: str, *, cont: bool, user: User) -> tuple[bool, str]:
-    """在用户沙箱内调用 ohmo 单轮对话。
+    """在用户沙箱内让 ohmo 生成一轮回复。
 
+    优先使用进程内 OpenHarness runtime（构建约 1 秒，避免每次 subprocess 冷启动
+    import OpenHarness 全家桶的数十秒开销）；进程内失败时回退旧的 subprocess 方式。
     返回 (成功?, 文本)。失败/超时不返回占位回复，避免污染对话历史。
     """
+    try:
+        return _run_ohmo_inproc(prompt, user)
+    except (Exception, SystemExit):
+        return _run_ohmo_subprocess(prompt, cont=cont, user=user)
+
+
+def _run_ohmo_subprocess(prompt: str, *, cont: bool, user: User) -> tuple[bool, str]:
+    """旧路径：subprocess 调用 ohmo CLI（每次冷启动，较慢）——作为回退。"""
     OHMO = _ohmo_path()
     cmd = [OHMO, "--workspace", str(user.home / ".ohmo"), "--profile", PROFILE, "-p", prompt]
     if cont:
@@ -98,6 +108,98 @@ def run_ohmo(prompt: str, *, cont: bool, user: User) -> tuple[bool, str]:
     if not out:
         return False, "ohmo 返回了空回复"
     return True, out
+
+
+def _run_ohmo_inproc(prompt: str, user: User) -> tuple[bool, str]:
+    """直接用 OpenHarness runtime 在进程内完成一轮回复。
+
+    关键收益：无需每次 subprocess 冷启动（省掉加载 OpenHarness 数十个模块/工具/技能/
+    memory 索引的固定开销）。实测 runtime 构建仅约 1 秒，剩余耗时集中在模型生成本身。
+    须在能 import openharness/ohmo 的解释器（OpenHarness venv）中运行；
+    否则抛 ImportError，由调用方回退到 subprocess 路径。
+    """
+    import asyncio
+
+    from openharness.engine.stream_events import (
+        AssistantTextDelta,
+        AssistantTurnComplete,
+    )
+    from openharness.ui.runtime import (
+        build_runtime,
+        close_runtime,
+        handle_line,
+        start_runtime,
+    )
+    from ohmo.memory import create_memory_command_backend
+    from ohmo.prompts import build_ohmo_system_prompt
+    from ohmo.runtime import OhmoSessionBackend, _ohmo_extra_roots
+    from ohmo.workspace import (
+        get_memory_dir,
+        get_sessions_dir,
+        initialize_workspace,
+    )
+
+    workspace = user.home / ".ohmo"
+    cwd = user.home
+
+    # OpenHarness 在进程内按环境变量解析 provider/auth 与各类路径，需与 subprocess 版一致地
+    # 注入该用户的沙箱环境（OPENAI_API_KEY、OPENHARNESS_*_DIR、HOME 等）。
+    os.environ.update(user_env(user))
+
+    async def _go() -> str:
+        root = initialize_workspace(str(workspace))
+        system_prompt = build_ohmo_system_prompt(str(cwd), workspace=root)
+        extra_skill_dirs, extra_plugin_roots = _ohmo_extra_roots(root)
+        bundle = await build_runtime(
+            model=getenv("CHAT_MODEL") or None,
+            max_turns=None,
+            system_prompt=system_prompt,
+            active_profile=PROFILE,
+            session_backend=OhmoSessionBackend(root),
+            extra_skill_dirs=extra_skill_dirs,
+            extra_plugin_roots=extra_plugin_roots,
+            memory_backend=create_memory_command_backend(root),
+            include_project_memory=False,
+            enforce_max_turns=False,
+            autodream_context={
+                "memory_dir": str(get_memory_dir(root)),
+                "session_dir": str(get_sessions_dir(root)),
+                "app_label": "ohmo personal memory",
+                "runner_module": "ohmo",
+            },
+        )
+        await start_runtime(bundle)
+        buffer: list[str] = []
+
+        async def _print_system(_message: str) -> None:
+            return None
+
+        async def _clear_output() -> None:
+            return None
+
+        async def _render_event(event) -> None:
+            if isinstance(event, AssistantTextDelta):
+                buffer.append(event.text)
+            elif isinstance(event, AssistantTurnComplete):
+                await asyncio.sleep(0)
+
+        try:
+            await handle_line(
+                bundle,
+                prompt,
+                print_system=_print_system,
+                render_event=_render_event,
+                clear_output=_clear_output,
+            )
+        finally:
+            await close_runtime(bundle)
+        return "".join(buffer).strip()
+
+    with user_lock(user):
+        reply = asyncio.run(_go())
+    if not reply:
+        return False, "ohmo 返回了空回复"
+    return True, reply
 
 
 def _push(recent: list[dict[str, str]], entry: dict[str, str]) -> list[dict[str, str]]:
