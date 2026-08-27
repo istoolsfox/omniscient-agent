@@ -616,6 +616,9 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
       <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4.4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5 5l1.6 1.6M17.4 17.4 19 19M19 5l-1.6 1.6M6.6 17.4 5 19"/></svg>
       <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13.6A8.2 8.2 0 0 1 10.4 4a8.2 8.2 0 1 0 9.6 9.6Z"/></svg>
     </button>
+    <button class="icon-btn" id="quitBtn" aria-label="退出登录" title="退出登录">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="M9 8l-4 4 4 4M5 12h11"/></svg>
+    </button>
   </header>
 
   <main id="scroller">
@@ -872,6 +875,11 @@ $("#themeBtn").addEventListener("click", () => {
   const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   document.documentElement.dataset.theme = next;
   localStorage.setItem("omni_theme", next);
+});
+
+$("#quitBtn").addEventListener("click", () => {
+  clearAuth();
+  location.reload();
 });
 
 /* ---------- 滚动 ---------- */
