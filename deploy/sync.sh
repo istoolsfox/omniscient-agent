@@ -1,26 +1,28 @@
 #!/usr/bin/env bash
-# 一键把本地源码推送到 omniscient-agent 服务器，并重启服务。
+# 一键把本地源码同步到 omniscient-agent 服务器，并重启服务。
 #
 # 用法（在本机 Mac 上执行，从项目根目录）:
-#   ./deploy/sync.sh                # 推送后端源码 + 重启
-#   ./deploy/sync.sh --check        # 只比对差异，不做推送/重启
-#   ./deploy/sync.sh --full         # 连 knowledge/games 等全部 tracked 文件一起推
+#   ./deploy/sync.sh                # 增量同步后端源码 + 重启（rsync 校验增量）
+#   ./deploy/sync.sh --check        # 只比对差异（rsync --dry-run），不改动服务器
+#   ./deploy/sync.sh --full         # 连 knowledge 大语料一起同步（首次或补全）
 #   deploy/HOST=xxx ./deploy/sync.sh   # 覆盖目标主机（默认 toolsfox-ohmo）
 #
 # 设计要点：
-#   - 服务器是"非 git 部署"（OpenHarness 在仓库外 ~/OpenHarness），因此用 scp 对齐，
-#     而不是 git pull。md5 校验保证只推有差异的文件，避免每次都全量传。
-#   - .env（含密钥）与 OpenHarness/ 被 .gitignore 排除，不在同步范围（服务器本地已有）。
-#   - 只同步"运行时必需"源码（backend 的 .py/.html/.sql），默认跳过 knowledge/games 大目录，
-#     避免把几十 MB 的语料反复上传；需要时用 --full。
+#   - 服务器是"非 git 部署"（OpenHarness 在仓库外 ~/OpenHarness），用 rsync 对齐代码。
+#   - rsync 常驻连接批量校验 + 增量传输，比逐文件 scp/md5sum 快且可靠，天然跳过 unchanged。
+#   - .env（含密钥）与 OpenHarness/ 被 .gitignore 排除，绝不推送 .env（服务器有独立一份）。
+#   - 默认跳过 knowledge/ 大语料（--full 才同步，配 rsync 高效）。
 #   - 结束后自动 systemctl restart，并做健康检查。
 #
 set -eo pipefail
-cd "$(dirname "$0")/.."
+# 用绝对路径解析项目根（路径可能含空格），避免相对路径在管道/子 shell 中错乱
+REPO=$(cd "$(dirname "$0")/.." && pwd -P)
+cd "$REPO"
 
 SSH_HOST="${HOST:-toolsfox-ohmo}"
 REMOTE_BASE="~/omniscient-agent"
 MODE="sync"            # sync | check | full
+EXCLUDE_KNW="--exclude=backend/knowledge/"
 
 case "$1" in
   --check) MODE="check" ;;
@@ -29,51 +31,47 @@ case "$1" in
   *)       echo "未知参数: $1（支持 --check / --full）"; exit 1 ;;
 esac
 
-# ---- 需要同步的文件：默认跳过 knowledge/games（大语料）--，且绝不覆盖服务器 .env ----
-# 说明：backend/.env 含密钥，服务器有自己独立的一份（服务器 DB 密码/白名单），绝不能从本地覆盖。
-sync_targets() {
-  git ls-files backend/ \
-    | grep -vE "^backend/(knowledge|games)/" \
-    | grep -vE "__pycache__|/__pycache__/" \
-    | grep -vE "^backend/\.env$"          # 服务器本地 .env 不在同步范围
-}
-
-targets=$(sync_targets)
+# --full 时也同步 knowledge/（大语料）
 if [ "$MODE" = "full" ]; then
-  targets=$(git ls-files backend/ | grep -vE "__pycache__|/__pycache__/" | grep -vE "^backend/\.env$")
+  EXCLUDE_KNW=""
 fi
 
-echo "== [1/5] 服务器连通性 =="
+echo "== [1/4] 服务器连通性 =="
 ssh -o BatchMode=yes -o ConnectTimeout=8 "$SSH_HOST" 'echo OK' >/dev/null
 echo "   目标: $SSH_HOST:$REMOTE_BASE"
 
-echo "== [2/5] 比对差异（md5）=="
-changes=0; todo=""
-for f in $targets; do
-  local_md5=$(md5 -q "$f" 2>/dev/null || echo "")
-  remote_md5=$(ssh "$SSH_HOST" "md5sum $REMOTE_BASE/$f 2>/dev/null | awk '{print \$1}'" 2>/dev/null || echo "")
-  if [ "$local_md5" != "$remote_md5" ] || [ -z "$remote_md5" ]; then
-    changes=$((changes+1)); todo="$todo $f"
-  fi
-done
-echo "   差异文件数: $changes"
-[ "$MODE" = "check" ] && { echo "== （check 模式，仅比对）=="; [ $changes -eq 0 ] && echo "   全部一致 ✅" || echo "   $todo"; exit 0; }
+# rsync 参数：archive+压缩，排除虚拟环境/缓存/.env，只同步 backend 源码 + schema.sql
+RSYNC_ARGS=(
+  -az --compress
+  -e "ssh -o BatchMode=yes"
+  --exclude='__pycache__/'
+  --exclude='*.py[cod]'
+  --exclude='*.log'
+  --exclude='backend/.env'    # 服务器本地 .env 有权独立，绝不覆盖
+  --exclude='/OpenHarness/'
+  $EXCLUDE_KNW
+)
 
-if [ $changes -eq 0 ]; then
-  echo "== [3/5] 无差异，跳过推送 =="
-else
-  echo "== [3/5] 推送 $changes 个文件 =="
-  for f in $todo; do
-    dest="$(dirname "$REMOTE_BASE/$f")"
-    ssh "$SSH_HOST" "mkdir -p '$dest'"
-    scp -q "$f" "$SSH_HOST:$REMOTE_BASE/$f" && echo "   + $f"
-  done
+echo "== [2/4] rsync 比对 + 同步 =="
+RSYNC_DRY=""
+if [ "$MODE" = "check" ]; then RSYNC_DRY="--dry-run"; fi
+
+# 同步 backend/
+rsync "${RSYNC_ARGS[@]}" $RSYNC_DRY backend/ "$SSH_HOST:$REMOTE_BASE/backend/"
+# 同时同步根目录的非目录文件（schema.sql 等）
+rsync "${RSYNC_ARGS[@]}" $RSYNC_DRY --include='*' --exclude='*/' \
+  schema.sql "$SSH_HOST:$REMOTE_BASE/"
+
+if [ "$MODE" = "check" ]; then
+  echo "== （check 模式，仅比对）=="
+  echo "   以上为 rsync --dry-run 输出；无输出=全部一致 ✅"
+  exit 0
 fi
 
-echo "== [4/5] 重启服务 =="
+echo "== [3/4] 重启服务 =="
 ssh "$SSH_HOST" 'sudo systemctl restart ohmo-agent && sleep 4 && sudo systemctl is-active ohmo-agent'
 
-echo "== [5/5] 健康检查 =="
+echo "== [4/4] 健康检查 =="
 sleep 2
 code=$(curl -s --noproxy '*' --max-time 8 -o /dev/null -w "%{http_code}" "http://$(ssh -G "$SSH_HOST" 2>/dev/null | awk '/^hostname /{print $2; exit}' 2>/dev/null):8000/health" 2>/dev/null || echo "")
 # 兜底：从 ssh config 取 hostname
