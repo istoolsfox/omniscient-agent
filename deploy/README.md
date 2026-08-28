@@ -31,9 +31,9 @@
 ### 固化后的最快流程（一条命令）
 ```bash
 # 在 Mac 项目根目录：
-./deploy/sync.sh          # 比对 md5 → 只推差异 → 重启 → 健康检查
-./deploy/sync.sh --check  # 只查差异，不推
-./deploy/sync.sh --full   # 连 knowledge/games 语料一起推（首次或大改动）
+./deploy/sync.sh          # rsync 增量同步源码 + 重启 + 健康检查
+./deploy/sync.sh --check  # rsync --dry-run 只核对差异，不改动服务器
+./deploy/sync.sh --full   # 连 knowledge/ 大语料一起同步（首次/补全，rsync 常驻连接高效）
 ```
 脚本承诺：**只推有差异的文件**（md5 校验）、自动 `mkdir -p`、自动重启 + 健康检查、失败给出排查命令。
 
@@ -64,3 +64,4 @@ ssh toolsfox-ohmo 'sudo journalctl -u ohmo-agent -f'
     若已应用过会报 conflict，用 `git apply --check` 先验证。
  5. **改 `chat/ohmo_chat.py` 或 `users.py` 后务必测试**：`sync.sh` 做了重启 + health，但真实对话需 `curl /v1/chat/<user>` 验证；安全改动还要复测注入。
  6. **SSH 公钥**：服务器 `~/.ssh/authorized_keys` 若被改动会被拒，必要时在阿里云控制台 VNC 修复（属主 toolsfox、600、含本机 jintunda@jintundadeMini 公钥）。
+ 7. **服务器 `.env` 必须含 `OMNISCIENT_ALLOWED_HOSTS`**（如 `118.178.142.2`），否则 `/health` 之外的请求会被 host guard 拦成 403。sync.sh 排除 `.env` 不会覆盖它，但若 .env 被本地版覆盖会丢白名单——部署后 `curl http://<ip>:8000/health` 若 403，先查这行。rsync 同步排查路径：`ssh toolsfox-ohmo; grep ALLOWED ~/omniscient-agent/backend/.env`。
