@@ -40,7 +40,7 @@ try:
 except ImportError:  # Windows 等无 fcntl 的平台
     fcntl = None  # type: ignore[assignment]
 
-from config import REPO_ROOT, getenv
+from config import REPO_ROOT, getenv, openharness_src
 
 OMNISCIENT_ROOT = Path(getenv("OMNISCIENT_ROOT") or str(Path.home() / ".omniscient")).expanduser()
 REGISTRY_PATH = OMNISCIENT_ROOT / "users.json"
@@ -331,7 +331,12 @@ def user_env(user: User, base: dict | None = None) -> dict:
     # 让 ohmo/oh 子进程能 import 本仓库内的 openharness / ohmo 源码包。
     # 二者是源码目录（非 site-packages 可编辑包），离开 OpenHarness 根即解析不到，
     # 不注入 PYTHONPATH 会导致 `ohmo init` / `oh provider add` 等子命令 ImportError。
+    # 优先 `REPO_ROOT/OpenHarness`（macOS 本机），否则回退到 openharness_src() 探测（Linux 部署：
+    # OpenHarness 克隆在 ~/OpenHarness，不在仓库内）。
     _oh_root = REPO_ROOT / "OpenHarness"
+    if not _oh_root.is_dir():
+        if _src := openharness_src():
+            _oh_root = Path(_src).parent
     _py_paths = []
     if (_oh_root / "ohmo").is_dir():
         _py_paths.append(str(_oh_root))

@@ -44,7 +44,7 @@ for _p in (_BACKEND_DIR, _CHAT_DIR):
 
 import proactive  # noqa: E402
 import mood as mood_mod  # noqa: E402
-from config import getenv, ohmo_bin, require_env  # noqa: E402
+from config import getenv, ohmo_bin, openharness_src, require_env  # noqa: E402
 from decider import ReplyDecider  # noqa: E402
 from humanize import chunk_delays_ms, maybe_typo, split_reply  # noqa: E402
 from users import User, append_session_log, ensure_user, user_env, user_lock  # noqa: E402
@@ -75,8 +75,10 @@ def run_ohmo(prompt: str, *, cont: bool, user: User) -> tuple[bool, str]:
     返回 (成功?, 文本)。失败/超时不返回占位回复，避免污染对话历史。
     """
     try:
+        print("[run_ohmo] inproc path", flush=True)
         return _run_ohmo_inproc(prompt, user)
-    except (Exception, SystemExit):
+    except (Exception, SystemExit) as exc:
+        print(f"[run_ohmo] inproc failed, fallback to subprocess: {exc!r}", flush=True)
         return _run_ohmo_subprocess(prompt, cont=cont, user=user)
 
 
@@ -119,6 +121,18 @@ def _run_ohmo_inproc(prompt: str, user: User) -> tuple[bool, str]:
     否则抛 ImportError，由调用方回退到 subprocess 路径。
     """
     import asyncio
+
+    # 把 OpenHarness 源码注入 sys.path，否则 in-process 运行时 import 不到
+    # openharness（src）与 ohmo（根）包，导致回退到慢的 subprocess 冷启动。
+    try:
+        import openharness  # noqa: F401
+    except ImportError:
+        _src = openharness_src()
+        if _src and _src not in sys.path:
+            sys.path.insert(0, _src)
+    _oh_root = Path(openharness_src()).parent if openharness_src() else None
+    if _oh_root and str(_oh_root) not in sys.path:
+        sys.path.insert(0, str(_oh_root))
 
     from openharness.engine.stream_events import (
         AssistantTextDelta,
