@@ -545,8 +545,9 @@ def build_app() -> FastAPI:
 
         try:
             result = service.chat(user, payload.message)
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"对话服务异常: {exc}")
+        except Exception:
+            # 通用对话异常——不把内部细节（路径/密钥/LLM 原始报错）回给客户端
+            raise HTTPException(status_code=502, detail="对话服务暂时不可用，请稍后再试")
 
         # --- 消息落库 + 首条定标题 + 触发后台沉淀 ---
         if conv_info is not None:
@@ -582,8 +583,9 @@ def build_app() -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc))
         try:
             return run_evolution_cycle(user)
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"进化任务异常: {exc}")
+        except Exception:
+            # 进化异常——不泄内部细节（同 chat 端点策略）
+            raise HTTPException(status_code=502, detail="进化任务执行失败，请稍后再试")
 
     @app.get("/v1/proactive/{user_id}")
     def proactive_endpoint(user_id: str, since: int = 0, _: None = Depends(_auth)) -> dict[str, Any]:

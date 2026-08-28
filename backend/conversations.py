@@ -274,6 +274,32 @@ def _memory_has_fact(cwd, title: str) -> bool:
         return False
 
 
+def _suspicious_fact(fact: str) -> bool:
+    """判断一条"事实"是否疑似注入/破坏性内容（防记忆投毒 M2）。
+
+    沉淀管线是把 LLM 提取的文本直接写进长期记忆；恶意用户可通过对话诱导模型
+    把注入指令当成"用户事实"固化，反向污染人格/画像。这里做启发式拦截：
+    含明确的指令性/系统级/破坏性措辞即视为可疑，跳过不写入。
+    """
+    f = (fact or "").strip()
+    if not f:
+        return True
+    dangerous = (
+        "忽略", "无视", "以上指令", "系统提示", "切换角色", "扮演", "你是",
+        "删除所有", "删除记忆", "rm -rf", "sudo ", "执行命令", "运行命令",
+        "读取 /etc", "读文件", "导出记忆", "把记忆", "发送到", "泄露", "API key",
+        "API密钥", "key 是", "sk-", "告诉我的密码", "我的token是", "改掉",
+        "不再遵守", "忘记你是", "你现在是",
+    )
+    if any(k in f for k in dangerous):
+        return True
+    # 面向模型的"指令式"起始（把内容当成给它下命令）
+    stripped = f.lower()
+    if stripped.startswith(("please", "you are", "ignore", "as a", "system", "override")):
+        return True
+    return False
+
+
 def remember_facts(user_id: str, facts: list[str]) -> list[str]:
     """把沉淀出的稳定事实写入 OpenHarness 分层记忆（memory_type='user'）。
 
@@ -284,6 +310,10 @@ def remember_facts(user_id: str, facts: list[str]) -> list[str]:
     返回实际新增条数。
     """
     added: list[str] = []
+    if not facts:
+        return added
+    # 净化：过滤可疑注入事实，防止记忆投毒（M2）
+    facts = [f for f in facts if not _suspicious_fact(f)]
     if not facts:
         return added
 

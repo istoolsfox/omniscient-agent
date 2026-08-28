@@ -44,6 +44,7 @@ class MultiUserChatService:
         self._registry_lock = threading.Lock()
 
     MAX_SESSIONS = 200  # 防内存缓增：超出时淘汰空闲会话（正被使用的跳过）
+    MAX_PENDING = 40    # 倾听中缓存的最大条数：超过上限丢弃最旧的，防 long-listening 内存无限涨（M1）
 
     def _session(self, user_id: str) -> tuple[ChatSession, threading.RLock]:
         with self._registry_lock:
@@ -68,6 +69,11 @@ class MultiUserChatService:
                 finally:
                     lock.release()
                 return
+
+    @staticmethod
+    def _cap_pending(pending: list[str]) -> list[str]:
+        """pending 超过上限时丢弃最旧的消息，防无限增长（M1）。"""
+        return pending[-self.MAX_PENDING:] if len(pending) > self.MAX_PENDING else pending
 
     def chat(self, user: User, message: str) -> dict[str, Any]:
         """处理一条用户消息，返回 {decision, ok, reply, pending, ...}。"""
@@ -100,6 +106,7 @@ class MultiUserChatService:
                 ok, reply = run_ohmo(merged, cont=sess.session_started, user=user)
                 if not ok:
                     sess.pending.append(message)  # 失败保留，下次合并重发
+                    sess.pending = self._cap_pending(sess.pending)
                     return {
                         "decision": mode,
                         "ok": False,
@@ -142,6 +149,7 @@ class MultiUserChatService:
                     sess.last_reply_ts = now
                     replied = True
                 sess.pending.append(message)
+                sess.pending = self._cap_pending(sess.pending)
                 return {
                     "decision": mode,
                     "ok": True,
@@ -151,4 +159,5 @@ class MultiUserChatService:
 
             # listening：保持倾听，不回复
             sess.pending.append(message)
+            sess.pending = self._cap_pending(sess.pending)
             return {"decision": mode, "ok": True, "reply": None, "pending": len(sess.pending)}
