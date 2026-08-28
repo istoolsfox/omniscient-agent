@@ -55,6 +55,12 @@ ssh toolsfox-ohmo 'sudo journalctl -u ohmo-agent -f'
 ## 关键铁律
 1. **运行时源码靠仓库 + `deploy/sync.sh` 对齐，别手动 scp 单文件**（容易漏改 systemd / venv）。
 2. **`.env` 与 `OpenHarness/` 不进 git**——服务器本地已有，改动 `backend/.env` 后 `systemctl restart ohmo-agent` 即可；别把本地 `.env` 覆盖到服务器（本地含开发 DB URL）。
-3. **OpenHarness 必须在仓库外 `~/OpenHarness`**，`systemd` 必须用 `~/OpenHarness/.venv/bin/python` 启动（`server.py` 里 `_run_ohmo_inproc` 需要它，否则回退 subprocess 变慢）。
-4. **改 `chat/ohmo_chat.py` 或 `users.py` 后务必测试**：`syync.sh` 做了重启 + health，但真实对话需 `curl /v1/chat/<user>` 验证。
-5. **SSH 公钥**：服务器 `~/.ssh/authorized_keys` 若被改动会被拒，必要时在阿里云控制台 VNC 修复（属主 toolsfox、600、含本机 jintunda@jintundadeMini 公钥）。
+ 3. **OpenHarness 必须在仓库外 `~/OpenHarness`**，`systemd` 必须用 `~/OpenHarness/.venv/bin/python` 启动（`server.py` 里 `_run_ohmo_inproc` 需要它，否则回退 subprocess 变慢）。
+ 4. **OpenHarness 源码补丁（安全加固，必用）**：`build_runtime` 增加 `enable_tools` 参数（纯聊天关闭工具面，防注入驱动工具）。补丁存于仓库 `deploy/patches/openharness-disable-tools.patch`。服务器/新环境需应用（editable 安装，改源码即生效）：
+    ```bash
+    cd ~/OpenHarness && git apply ~/omniscient-agent/deploy/patches/openharness-disable-tools.patch
+    sudo systemctl restart ohmo-agent
+    ```
+    若已应用过会报 conflict，用 `git apply --check` 先验证。
+ 5. **改 `chat/ohmo_chat.py` 或 `users.py` 后务必测试**：`sync.sh` 做了重启 + health，但真实对话需 `curl /v1/chat/<user>` 验证；安全改动还要复测注入。
+ 6. **SSH 公钥**：服务器 `~/.ssh/authorized_keys` 若被改动会被拒，必要时在阿里云控制台 VNC 修复（属主 toolsfox、600、含本机 jintunda@jintundadeMini 公钥）。
