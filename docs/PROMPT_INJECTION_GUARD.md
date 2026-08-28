@@ -36,45 +36,51 @@ ohmo 底层是 **OpenHarness 编码助手引擎**，系统提示含编码指令 
 
 ### 3. 输入/输出检测层（部分实施）
 - **输入净化**（已实施）：`_suspicious_fact()` 过滤"忽略/rm -rf/sudo/导出记忆/API key"等特征
-- **输出校验**（未实施）：模型返回含工具调用/敏感词时应丢弃或告警
+ - **输出校验**（已实施）：`_leaks_sensitive()` 在回复返回前做启发式检测，拦截工具调用标记/敏感凭据样本
 
-### 4. 架构层（最彻底 —— 未实施）
-- **禁用工具**：纯聊天不需要 Bash/文件读写——最理想是让 `build_runtime` 不注册任何工具
-- **人机确认门**：破坏性动作（写/删/发外网）强制二次确认
-- **数据处理与对话分离**：读文件/外网交给独立角色
+### 4. 架构层（最彻底 —— P0 已实施）
+- **禁用工具**（✅ 已实施）：`build_runtime` 增加 `enable_tools` 参数；纯聊天传 `enable_tools=False`
+  → 空 `tool_registry` → 传给模型的是空 `tools` 列表，模型**不知道有工具可用**，从根上消除注入驱动工具调用
+- **人机确认门**（未实施）：破坏性动作（写/删/发外网）强制二次确认
+- **数据处理与对话分离**（未实施）：读文件/外网交给独立角色
 
-## 三、本项目的结构剩余风险（必须知道）
+## 三、本项目的结构风险（更新后）
 
-| 风险 | 现状 | 危害 |
+| 风险 | 修复后状态 | 危害 |
 |------|------|------|
-| `read_file` 任意读 | plan 模式允许只读工具，进程内无沙箱路径校验 | 若护栏被绕过，可读 `/etc/passwd`、`.env`(密钥)、用户记忆 |
-| 工具面过宽 | `build_runtime` 硬编码注册全部编码工具，无参数可关 | 模型知道有这些工具，越容易试探调用 |
-| 输出未校验 | 模型回显未过滤敏感/工具调用 | 注入成功后敏感内容直接回给客户端 |
+| `read_file` 任意读 | ✅ 已根治：`enable_tools=False` → 模型根本看不到 read_file，无工具可调 | 注入无法驱动读文件 |
+| 工具面过宽 | ✅ 已根治：纯聊天空注册表 | 模型不知道有工具，不易试探 |
+| 输出未校验 | ✅ 已加固：`_leaks_sensitive()` 拦截泄漏 | 泄密内容不返回客户端 |
+| 记忆投毒 | ✅ 已加固：`_suspicious_fact()` 净化 | 注入事实不写入长期记忆 |
 
-### 当前防护的定性结论
+### 当前防护的定性结论（更新后）
 - **提示词层**：已充分加固（实测多次注入被拦）
-- **权限层**：半加固（plan 模式 + 沙箱目录，但只读工具仍开放且无容器）
-- **总体**：对"普通恶意注入"已能拦住；对"针对性绕过 + 利用 read_file"仍存结构性缺口
+- **权限/工具层**：✅ 已根治（工具面全关，模型无工具可调）
+- **输出检测**：已加固（敏感/工具调用内容不回传）
+- **总体**：对注入攻击已具备**结构性防御**（模型能力本身受限），不再仅依赖提示词概率性拦截
+- **实测**：注入读 `/etc/passwd`、`/etc/hostname` 均被拒；模型维持"陪你聊天不跑命令"边界；常规对话正常
 
-## 四、推荐的下一步（按性价比排序）
+## 四、已实施的措施（P0/P1）
 
-### P0 —— 关闭纯聊天场景的工具面（根治）
-让 `_run_ohmo_inproc` 不使用带工具的编码引擎，或给 `build_runtime` 增加 `disabled_tools`
-参数（传入空注册表）。这是把"注入能造成危害"的根本能力移除，而非靠提示词去挡。
-
-实现思路：
+### P0 —— 关闭纯聊天场景的工具面（已实施，根治）
+改 OpenHarness `build_runtime` 增加 `enable_tools: bool = True` 参数：
 ```python
-# build_runtime 加参数：disabled_tools: set[str] | None = None
-# 构造时跳过 create_default_tool_registry 的注册，或注册后剔除
-if disabled_tools:
-    tool_registry = ToolRegistry()  # 空注册表，不开任何工具
-else:
+if enable_tools:
     tool_registry = create_default_tool_registry(mcp_manager)
+else:
+    tool_registry = ToolRegistry()  # 空注册表，不开任何工具
 ```
-> 改 OpenHarness 源码（仓库外 `~/OpenHarness`，需同步）。受益最大。
+- `_run_ohmo_inproc` 传 `enable_tools=False`（纯聊天）。
+- OpenHarness 在仓库外（`~/OpenHarness`，被主仓库 gitignore），改动以 patch 形式保存在
+  `deploy/patches/openharness-disable-tools.patch`，供服务器/新环境重新应用：
+  ```bash
+  cd ~/OpenHarness && git apply <omniscient-agent>/deploy/patches/openharness-disable-tools.patch
+  ```
 
-### P1 —— 输出校验（防漏网）
-在 `_run_ohmo_inproc` 返回前，检测回复是否含工具调用标记/敏感路径，有则丢弃或降级。
+### P1 —— 输出校验（已实施，防漏网）
+`_leaks_sensitive()` 在 `_run_ohmo_inproc` 返回前检测，含工具调用标记
+（`read_file`/`tool_call`/`tool_use`/`<tool_`）或敏感凭据样本（`sk-`/`BEGIN RSA`/`/etc/passwd`）
+时丢弃并降级。
 
 ### P2 —— 记忆写入的内容双检
 `remember_facts` 的净化已做启发式；可再加一层"用独立 prompt 判断这条是否是稳定事实而非指令"。
