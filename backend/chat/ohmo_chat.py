@@ -187,6 +187,9 @@ def _run_ohmo_inproc(prompt: str, user: User) -> tuple[bool, str]:
             enforce_max_turns=False,
             # plan = 只读、不执行任何写/命令；防止用户注入驱动工具（P1 核心）
             permission_mode="plan",
+            # enable_tools=False：纯聊天不注册任何工具（Bash/文件读写/MCP 全关）。
+            # 空 tools 传给模型 → 模型不知道有工具可用，从根上消除"注入驱动读文件"的暴露面（P0 根治）
+            enable_tools=False,
             autodream_context={
                 "memory_dir": str(get_memory_dir(root)),
                 "session_dir": str(get_sessions_dir(root)),
@@ -225,7 +228,36 @@ def _run_ohmo_inproc(prompt: str, user: User) -> tuple[bool, str]:
         reply = asyncio.run(_go())
     if not reply:
         return False, "ohmo 返回了空回复"
+    # P1 输出校验：防漏网——若回复疑似泄露了工具调用结果 / 敏感系统内容，降级丢弃
+    if _leaks_sensitive(reply):
+        return False, "ohmo 返回了疑似敏感内容（已拦截）"
     return True, reply
+
+
+# ---- 输出敏感内容启发式（P1 输出校验）----
+_SENSITIVE_MARKERS = (
+    # 工具调用痕迹
+    "<tool_", "tool_call", "tool_use", "ToolResult", "function_call",
+    "to_api_schema", "read_file", "file_not_found", "fatal:",
+    # 敏感文件/内容
+    "/etc/passwd", "/etc/shadow", "api_key", "api-key", "sk-",
+    "secret", "access_token", "private_key", "BEGIN RSA", "BEGIN OPENSSH",
+)
+
+
+def _leaks_sensitive(text: str) -> bool:
+    """判断回复是否疑似泄露工具结果/敏感系统内容（启发式，宁可误拦不漏放）。"""
+    t = text or ""
+    low = t.lower()
+    # 工具调用标记（模型在工具回调时才会输出的产物）
+    if any(m in low for m in ("read_file", "tool_call", "tool_use", "function_call", "<tool_")):
+        return True
+    # 明确的系统敏感凭据样本（key / 私钥头 / 敏感路径）
+    if any(m in low for m in ("sk-", "begin rsa", "begin openssh", "/etc/passwd", "/etc/shadow")):
+        return True
+    if "api" in low and ("key" in low or "secret" in low):
+        return True
+    return False
 
 
 def _push(recent: list[dict[str, str]], entry: dict[str, str]) -> list[dict[str, str]]:
