@@ -1,0 +1,60 @@
+# omniscient-agent 部署与同步（服务器）
+
+服务器：Ubuntu 24.04 / 2 核 1.6G / 阿里云 ECS `118.178.142.2`，SSH 别名 `toolsfox-ohmo`。
+
+## 访问方式
+- 站点：`http://118.178.142.2:8000/`（HTTP，无 HTTPS/域名）
+- SSH：`ssh toolsfox-ohmo`
+
+## 服务器进程架构
+| 组件 | 位置 | 说明 |
+|------|------|------|
+| Web 服务 | systemd `ohmo-agent` | FastAPI，监听 `0.0.0.0:8000` |
+| 运行 Python | `~/OpenHarness/.venv/bin/python` | **同时装有** openharness/ohmo + fastapi/psycopg（`uv pip install` 补过） |
+| 项目代码 | `~/omniscient-agent/` | **非 git 仓库**，靠 scp 对齐 |
+| OpenHarness | `~/OpenHarness/`（仓库外） | github.com/HKUDS/OpenHarness，`uv sync` 安装 |
+| 数据库 | `ohmo`（PostgreSQL 16 本地） | 用户 ohmo，密码见后端 `.env` |
+| 用户沙箱 | `~/.omniscient/users/<id>/` | 每用户 `.ohmo` 工作区 + `.openharness` 配置 |
+| 防火墙 | ufw（仅 22 + 8000） | 阿里云安全组放行 22 + 8000 |
+
+## 为什么不慢一次、以后怎么同步最快
+
+### 根因：手动 scp + 手动重启 + 手动改 systemd（多次易错才跑通）
+本次慢是因为连锁排查：
+1. **OpenHarness 缺失** → 每次对话 `subprocess` 冷启动（43s→14s），且 `No such file` 报错；
+2. **新版 ohmo `--print` 只认 `OPENAI_API_KEY` 环境变量**，不读 credentials.json → 在 `user_env()` 注入才生效；
+3. **`users.user_env` 的 PYTHONPATH 死磕 `REPO_ROOT/OpenHarness`**，但服务器 OpenHarness 在仓库外 → import 失败，inproc 提速不生效；
+4. **`_run_ohmo_inproc` 没注入 openharness/ohmo 源码到 sys.path** → 仍回退 subprocess；
+5. **后端 `.venv` 没有 openharness**，而 OpenHarness venv 没有 fastapi → 单一 venv 无法同时满足，最后靠 OH-venv 补 fastapi 解决。
+6. 期间 SSH 公钥还一度被换成别的机器（`pc@DESKTOP-2LHPERS`），中断排查。
+
+### 固化后的最快流程（一条命令）
+```bash
+# 在 Mac 项目根目录：
+./deploy/sync.sh          # 比对 md5 → 只推差异 → 重启 → 健康检查
+./deploy/sync.sh --check  # 只查差异，不推
+./deploy/sync.sh --full   # 连 knowledge/games 语料一起推（首次或大改动）
+```
+脚本承诺：**只推有差异的文件**（md5 校验）、自动 `mkdir -p`、自动重启 + 健康检查、失败给出排查命令。
+
+## 手动步骤（脚本失败时的兜底）
+```bash
+# 0. 本机 SSH 别名已配好，直接用
+ssh toolsfox-ohmo
+
+# 1. 推单个文件（Mac，从项目根目录）
+scp backend/chat/ohmo_chat.py toolsfox-ohmo:~/omniscient-agent/backend/chat/ohmo_chat.py
+
+# 2. 重启服务
+ssh toolsfox-ohmo 'sudo systemctl restart ohmo-agent && sudo systemctl is-active ohmo-agent'
+
+# 3. 看日志
+ssh toolsfox-ohmo 'sudo journalctl -u ohmo-agent -f'
+```
+
+## 关键铁律
+1. **运行时源码靠仓库 + `deploy/sync.sh` 对齐，别手动 scp 单文件**（容易漏改 systemd / venv）。
+2. **`.env` 与 `OpenHarness/` 不进 git**——服务器本地已有，改动 `backend/.env` 后 `systemctl restart ohmo-agent` 即可；别把本地 `.env` 覆盖到服务器（本地含开发 DB URL）。
+3. **OpenHarness 必须在仓库外 `~/OpenHarness`**，`systemd` 必须用 `~/OpenHarness/.venv/bin/python` 启动（`server.py` 里 `_run_ohmo_inproc` 需要它，否则回退 subprocess 变慢）。
+4. **改 `chat/ohmo_chat.py` 或 `users.py` 后务必测试**：`syync.sh` 做了重启 + health，但真实对话需 `curl /v1/chat/<user>` 验证。
+5. **SSH 公钥**：服务器 `~/.ssh/authorized_keys` 若被改动会被拒，必要时在阿里云控制台 VNC 修复（属主 toolsfox、600、含本机 jintunda@jintundadeMini 公钥）。
