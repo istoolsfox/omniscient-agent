@@ -1,0 +1,43 @@
+diff --git a/src/openharness/ui/runtime.py b/src/openharness/ui/runtime.py
+index d057d0c..b4b73c4 100644
+--- a/src/openharness/ui/runtime.py
++++ b/src/openharness/ui/runtime.py
+@@ -297,8 +297,14 @@ async def build_runtime(
+     memory_backend: MemoryCommandBackend | None = None,
+     include_project_memory: bool = True,
+     autodream_context: dict[str, object] | None = None,
++    enable_tools: bool = True,
+ ) -> RuntimeBundle:
+-    """Build the shared runtime for an OpenHarness session."""
++    """Build the shared runtime for an OpenHarness session.
++
++    enable_tools=False : 不注册任何工具（纯对话/无工具场景）。
++    此时 tool_registry 为空，传给模型的是空 tools 列表，模型不知道有工具可用，
++    从根上消除"注入驱动工具/文件读取"的暴露面（用于 ohmo 纯聊天后端）。
++    """
+     settings_overrides: dict[str, Any] = {
+         "model": model,
+         "max_turns": max_turns,
+@@ -321,12 +327,16 @@ async def build_runtime(
+         resolved_api_client = _resolve_api_client_from_settings(settings)
+     mcp_manager = McpClientManager(load_mcp_server_configs(settings, plugins))
+     await mcp_manager.connect_all()
+-    tool_registry = create_default_tool_registry(mcp_manager)
+-    # Register plugin-provided tools
+-    for plugin in plugins:
+-        if plugin.enabled and plugin.tools:
+-            for tool in plugin.tools:
+-                tool_registry.register(tool)
++    if enable_tools:
++        tool_registry = create_default_tool_registry(mcp_manager)
++        # Register plugin-provided tools
++        for plugin in plugins:
++            if plugin.enabled and plugin.tools:
++                for tool in plugin.tools:
++                    tool_registry.register(tool)
++    else:
++        # 纯对话/无工具场景：空注册表 → 模型不可见任何工具，杜绝注入驱动工具调用
++        tool_registry = ToolRegistry()
+     provider = detect_provider(settings)
+     bridge_manager = get_bridge_manager()
+     app_state = AppStateStore(
