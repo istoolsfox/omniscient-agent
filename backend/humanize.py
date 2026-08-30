@@ -55,13 +55,20 @@ def think_delay_ms(text: str, energy: float = 0.5, rng: random.Random | None = N
     base = 700 + min(len(text) * 28, 2600)
     jitter = rng.randint(0, 700)
     factor = 0.7 + (1 - max(0.0, min(1.0, energy))) * 0.6  # 累的时候想更久
-    return int(min(base * factor + jitter, 4200))
+    # 上限 1800ms：拟人停顿只做"点缀"，不叠加在真实生成耗时之上（用户等生成已经够久）
+    return int(min(base * factor + jitter, THINK_DELAY_CAP_MS))
+
+
+# 拟人延迟上限（毫秒）。原值 think 4200 / 气泡间隔 1900 太重——用户抱怨回复慢的
+# 主要来源之一；拟人节奏保留，但总量收紧。
+THINK_DELAY_CAP_MS = 1800
+CHUNK_DELAY_CAP_MS = 1200
 
 
 def chunk_delays_ms(chunks: list[str], rng: random.Random | None = None) -> list[int]:
     """气泡之间的"打字间隔"（不含第一条前的思考时间）。"""
     rng = rng or random.Random()
-    return [min(450 + len(c) * 16 + rng.randint(0, 350), 1900) for c in chunks[1:]]
+    return [min(450 + len(c) * 16 + rng.randint(0, 350), CHUNK_DELAY_CAP_MS) for c in chunks[1:]]
 
 
 def maybe_typo(chunks: list[str], rng: random.Random | None = None,

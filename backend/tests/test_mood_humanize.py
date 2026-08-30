@@ -15,6 +15,8 @@ if _BACKEND_DIR not in sys.path:
 
 import mood  # noqa: E402
 from humanize import (  # noqa: E402
+    CHUNK_DELAY_CAP_MS,
+    THINK_DELAY_CAP_MS,
     chunk_delays_ms,
     maybe_typo,
     split_reply,
@@ -150,12 +152,12 @@ class HumanizeTestCase(unittest.TestCase):
         for _ in range(50):
             d = think_delay_ms("这是一条测试消息" * 10)
             self.assertGreaterEqual(d, 500)
-            self.assertLessEqual(d, 4200)
+            self.assertLessEqual(d, THINK_DELAY_CAP_MS)
         ds = chunk_delays_ms(["一", "二", "三"])
         self.assertEqual(len(ds), 2)
         for d in ds:
             self.assertGreaterEqual(d, 450)
-            self.assertLessEqual(d, 1900)
+            self.assertLessEqual(d, CHUNK_DELAY_CAP_MS)
 
     def test_typo_probability(self) -> None:
         chunks = ["这一段足够长可以出错的句子内容", "短的"]

@@ -1,0 +1,34 @@
+diff --git a/src/openharness/api/openai_client.py b/src/openharness/api/openai_client.py
+index 45a5bc8..64cc46b 100644
+--- a/src/openharness/api/openai_client.py
++++ b/src/openharness/api/openai_client.py
+@@ -312,6 +312,19 @@ class OpenAICompatibleClient:
+         if last_error is not None:
+             raise self._translate_error(last_error) from last_error
+ 
++    @staticmethod
++    def _thinking_extra_body(model: str | None) -> dict[str, Any] | None:
++        """DeepSeek 系列模型默认开启 thinking，纯聊天场景下推理 token 是纯隐藏开销
++        （实测大 system prompt 下：首字 3.5s→0.8s、全文 5.3s→1.2s）。
++
++        对模型名含 deepseek 的请求默认关闭；设置 OPENHARNESS_THINKING=on 可恢复默认。
++        """
++        if os.getenv("OPENHARNESS_THINKING", "").strip().lower() in ("1", "on", "true"):
++            return None
++        if "deepseek" in (model or "").lower():
++            return {"thinking": {"type": "disabled"}}
++        return None
++
+     async def _stream_once(self, request: ApiMessageRequest) -> AsyncIterator[ApiStreamEvent]:
+         """Single attempt: stream an OpenAI chat completion."""
+         openai_messages = _convert_messages_to_openai(request.messages, request.system_prompt)
+@@ -324,6 +337,9 @@ class OpenAICompatibleClient:
+             "stream_options": {"include_usage": True},
+         }
+         params.update(_token_limit_param_for_model(request.model, request.max_tokens))
++        extra_body = self._thinking_extra_body(request.model)
++        if extra_body:
++            params["extra_body"] = {**extra_body, **params.get("extra_body", {})}
+         if openai_tools:
+             params["tools"] = openai_tools
+             # Some providers (Kimi) error on empty reasoning_content in

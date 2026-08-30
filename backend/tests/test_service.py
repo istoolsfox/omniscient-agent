@@ -54,6 +54,44 @@ class MultiUserServiceTestCase(unittest.TestCase):
         self.assertEqual([r["role"] for r in bob_log], ["user", "assistant"])
         self.assertNotEqual(str(alice.home), str(bob.home))
 
+    def test_long_generation_compresses_think_delay(self) -> None:
+        """真实生成已让用户等了 ≥REAL_THINK_SKIP_SECS：拟人思考延迟被压缩，不再叠加。
+
+        回复长度足够让 think_delay_ms 自然超过 THINK_CAP_AFTER_WAIT_MS，
+        以此证明压缩逻辑（而非自然值）生效。
+        """
+        import time as _t
+
+        import multi_user as mu
+        from multi_user import MultiUserChatService
+
+        svc = MultiUserChatService(api_key="sk-test")
+        alice = users.create_user("alice-fast")
+        real_skip, real_run = mu.REAL_THINK_SKIP_SECS, mu.run_ohmo
+        mu.REAL_THINK_SKIP_SECS = 0.05
+
+        def slow_ohmo(prompt, *, cont, user):
+            _t.sleep(0.2)
+            return True, "这是一条足够长的回复。" * 12
+
+        mu.run_ohmo = slow_ohmo
+        try:
+            r = svc.chat(alice, "你好呀")
+        finally:
+            mu.run_ohmo, mu.REAL_THINK_SKIP_SECS = real_run, real_skip
+        self.assertTrue(r["ok"], r)
+        self.assertLessEqual(r["think_ms"], mu.THINK_CAP_AFTER_WAIT_MS)
+
+    def test_pending_cap_no_nameerror(self) -> None:
+        """回归：倾诉模式第二条消息起 pending 非空，_cap_pending 必须正常工作
+        （曾是 @staticmethod 却引用 self，一调用就 NameError → 聊天接口 502）。"""
+        from multi_user import MultiUserChatService
+
+        svc = MultiUserChatService(api_key="sk-test")
+        capped = svc._cap_pending(list(range(svc.MAX_PENDING + 5)))
+        self.assertEqual(len(capped), svc.MAX_PENDING)
+        self.assertEqual(capped[0], 5)
+
     def test_session_cache_eviction(self) -> None:
         """回归：会话缓存超上限时淘汰空闲会话，防止内存无限增长。"""
         from multi_user import MultiUserChatService

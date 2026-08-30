@@ -19,6 +19,11 @@ from config import require_env
 from humanize import chunk_delays_ms, maybe_typo, split_reply, think_delay_ms
 from users import User, append_session_log
 
+# 真实生成耗时达到该阈值后，拟人"思考停顿"压缩到 THINK_CAP_AFTER_WAIT_MS——
+# 生成等待本身已是"思考感"，不应再叠加纯表演延迟（回复慢投诉的主要来源之一）。
+REAL_THINK_SKIP_SECS = 3.0
+THINK_CAP_AFTER_WAIT_MS = 600
+
 
 @dataclass
 class ChatSession:
@@ -70,8 +75,7 @@ class MultiUserChatService:
                     lock.release()
                 return
 
-    @staticmethod
-    def _cap_pending(pending: list[str]) -> list[str]:
+    def _cap_pending(self, pending: list[str]) -> list[str]:
         """pending 超过上限时丢弃最旧的消息，防无限增长（M1）。"""
         return pending[-self.MAX_PENDING:] if len(pending) > self.MAX_PENDING else pending
 
@@ -103,7 +107,9 @@ class MultiUserChatService:
                 merged = "\n".join([*sess.pending, message]) if sess.pending else message
                 # 情绪注入：让 ohmo 带着连续的心情说话
                 merged = mood_mod.inject(merged, mood_mod.load(user.home))
+                _t0 = time.monotonic()
                 ok, reply = run_ohmo(merged, cont=sess.session_started, user=user)
+                gen_secs = time.monotonic() - _t0
                 if not ok:
                     sess.pending.append(message)  # 失败保留，下次合并重发
                     sess.pending = self._cap_pending(sess.pending)
@@ -127,12 +133,17 @@ class MultiUserChatService:
                 # 回复节奏拟人：拆气泡 + 思考延迟（低概率错字由 maybe_typo 处理）
                 chunks, _ = maybe_typo(split_reply(reply))
                 mood_now = mood_mod.load(user.home)
+                think_ms = think_delay_ms(reply, mood_now.energy)
+                # 真实生成已让用户等了 ≥REAL_THINK_SKIP_SECS：拟人"思考停顿"不再
+                # 叠加（只留一小段停顿感），否则感知延迟是"生成 + 表演"双重叠加。
+                if gen_secs >= REAL_THINK_SKIP_SECS:
+                    think_ms = min(think_ms, THINK_CAP_AFTER_WAIT_MS)
                 return {
                     "decision": mode,
                     "ok": True,
                     "reply": reply,
                     "chunks": chunks,
-                    "think_ms": think_delay_ms(reply, mood_now.energy),
+                    "think_ms": think_ms,
                     "chunk_delays": chunk_delays_ms(chunks),
                     "pending": 0,
                     "mood": mood_mod.describe(mood_now),

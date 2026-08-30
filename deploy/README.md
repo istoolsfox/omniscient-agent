@@ -62,6 +62,14 @@ ssh toolsfox-ohmo 'sudo journalctl -u ohmo-agent -f'
     sudo systemctl restart ohmo-agent
     ```
     若已应用过会报 conflict，用 `git apply --check` 先验证。
+ 4.1 **OpenHarness 源码补丁（提速，必用）**：`openai_client.py` 对 deepseek 模型默认关
+    thinking（实测首字 3.5s→0.8s、全文 5.3s→1.2s）。补丁存于
+    `deploy/patches/openharness-disable-thinking.patch`，应用方式同上：
+    ```bash
+    cd ~/OpenHarness && git apply ~/omniscient-agent/deploy/patches/openharness-disable-thinking.patch
+    sudo systemctl restart ohmo-agent
+    ```
+    需要恢复 thinking 时在服务器 .env 设 `OPENHARNESS_THINKING=on`。
  5. **改 `chat/ohmo_chat.py` 或 `users.py` 后务必测试**：`sync.sh` 做了重启 + health，但真实对话需 `curl /v1/chat/<user>` 验证；安全改动还要复测注入。
  6. **SSH 公钥**：服务器 `~/.ssh/authorized_keys` 若被改动会被拒，必要时在阿里云控制台 VNC 修复（属主 toolsfox、600、含本机 jintunda@jintundadeMini 公钥）。
  7. **服务器 `.env` 必须含 `OMNISCIENT_ALLOWED_HOSTS`**（如 `118.178.142.2`），否则 `/health` 之外的请求会被 host guard 拦成 403。sync.sh 排除 `.env` 不会覆盖它，但若 .env 被本地版覆盖会丢白名单——部署后 `curl http://<ip>:8000/health` 若 403，先查这行。rsync 同步排查路径：`ssh toolsfox-ohmo; grep ALLOWED ~/omniscient-agent/backend/.env`。
