@@ -5,6 +5,8 @@
 - snake : 风险偏好（贪食 vs 稳健、走位）
 - gomoku : 思维风格（攻守、思考节奏、复盘）
 - rps   : 出拳模式（连出、输后反应）
+- rich  : 长线思维（经营选择、现金流、升级投入）
+- love  : 恋爱思维（共情/真诚 vs 莽撞/冷淡、结局）
 """
 
 from __future__ import annotations
@@ -26,16 +28,24 @@ PERSPECTIVES: dict[str, str] = {
     "gomoku": "观察视角：胜负、总步数、平均每步思考时长（太快=直觉型，太慢=深思熟虑型）、"
               "是否悔棋——看出思维节奏与攻守风格",
     "rps": "观察视角：出拳序列（是否连出同一拳）、比分、AI 策略命中情况——看出行为模式",
+    "rich": "观察视角：经营选择分布（进货/营业/宣传/升级）、期末净资产与店面等级、是否破产——"
+            "看出长线思维与经营风格（囤货冒进还是稳健现金流）",
+    "love": "观察视角：选择风格分布（共情/真诚/幽默 vs 莽撞/冷淡）、心动与信任值、结局——"
+            "看出恋爱思维与共情方式",
 }
+
+# 各游戏 end 记录里值得喂给 LLM 的数据字段
+_PAYLOAD_KEYS = ("score", "max_tile", "moves", "duration_s", "len_max", "death",
+                 "winner", "user_score", "ai_score", "user_move_seq",
+                 "think_ms_avg", "undo_count", "cause",
+                 "net_worth", "level", "days", "profit", "ending",
+                 "affection", "trust", "action_mix", "style_mix")
 
 
 def build_payload(game: str, record: dict[str, Any]) -> str:
     """把终局记录压成给 LLM 的简报。"""
     perspective = PERSPECTIVES.get(game, "观察视角：行为模式")
-    keys = ("score", "max_tile", "moves", "duration_s", "len_max", "death",
-            "winner", "user_score", "ai_score", "user_move_seq",
-            "think_ms_avg", "undo_count", "cause")
-    facts = {k: record[k] for k in keys if k in record}
+    facts = {k: record[k] for k in _PAYLOAD_KEYS if k in record}
     if game == "rps":
         cn = {"rock": "石头", "scissors": "剪刀", "paper": "布"}
         facts["user_move_seq"] = " → ".join(cn.get(m, m) for m in record.get("user_move_seq", []))

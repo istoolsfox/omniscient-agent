@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -76,7 +77,21 @@ class InsightPayloadTestCase(unittest.TestCase):
         self.assertIn("512", payload)
 
     def test_allowed_games_match_frontend(self) -> None:
-        self.assertEqual(ALLOWED_GAMES, {"rps", "g2048", "snake", "gomoku"})
+        """白名单必须与前端游戏中心可玩列表一致（analysis 是纯面板，不落盘）。"""
+        index = Path(__file__).resolve().parent.parent / "web" / "index.html"
+        html = index.read_text(encoding="utf-8")
+        block = html.split("const GAMES = [", 1)[1].split("];", 1)[0]
+        frontend_ids = set(re.findall(r'id:\s*"([a-z0-9]+)"', block)) - {"analysis"}
+        self.assertEqual(ALLOWED_GAMES, frontend_ids)
+
+    def test_build_payload_rich_and_love(self) -> None:
+        payload = build_payload("rich", {"net_worth": 320, "level": 3, "days": 20,
+                                         "profit": 220, "ending": "rich"})
+        self.assertIn("320", payload)
+        self.assertIn("长线思维", payload)
+        payload = build_payload("love", {"ending": "confessed", "affection": 9, "trust": 6})
+        self.assertIn("confessed", payload)
+        self.assertIn("恋爱思维", payload)
 
 
 if __name__ == "__main__":

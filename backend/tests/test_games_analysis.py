@@ -44,6 +44,22 @@ def _seed(home) -> None:
                                       "user_move_seq": ["rock", "rock", "rock", "paper"],
                                       "ai_move_seq": ["scissors"] * 4, "strategies": ["random"] * 4})
 
+    # 大富翁：一局盈利（净资产 340，升到 L3，累计升级 3 次）
+    append_event(home, "rich", "start", {"days": 20, "cash": 100})
+    for action in ("restock", "open", "upgrade", "ads", "restock", "upgrade", "open", "upgrade"):
+        append_event(home, "rich", "move", {"day": 1, "action": action, "cash": 100, "stock": 20, "rep": 50, "level": 1})
+    append_event(home, "rich", "event", {"day": 2, "kind": "boom"})
+    append_event(home, "rich", "end", {"days": 20, "cash": 240, "stock": 0, "level": 3, "rep": 70,
+                                       "net_worth": 340, "profit": 240, "cause": "settled", "ending": "rich"})
+
+    # 恋爱模拟：一局告白成功（10 步里 6 步共情/真诚）
+    append_event(home, "love", "start", {"scenes": 8})
+    for i, style in enumerate(["empathic", "honest", "humor", "empathic", "honest",
+                               "pushy", "cold", "empathic", "honest", "empathic"], start=1):
+        append_event(home, "love", "move", {"scene": i, "style": style, "affection": 5, "trust": 5})
+    append_event(home, "love", "end", {"ending": "confessed", "affection": 9, "trust": 6,
+                                       "scenes": 8, "duration_s": 200})
+
 
 class AnalysisTestCase(unittest.TestCase):
     def setUp(self) -> None:
@@ -78,6 +94,19 @@ class AnalysisTestCase(unittest.TestCase):
         self.assertEqual(r["best_streak"], 3)
         self.assertEqual(r["punch_dist"].get("石头"), 3)
 
+        rc = result["per_game"]["rich"]
+        self.assertEqual(rc["plays"], 1)
+        self.assertEqual(rc["best_net"], 340)
+        self.assertEqual(rc["max_level"], 3)
+        self.assertEqual(rc["bankrupts"], 0)
+        self.assertEqual(rc["upgrades"], 3)
+
+        lv = result["per_game"]["love"]
+        self.assertEqual(lv["plays"], 1)
+        self.assertEqual(lv["confessed"], 1)
+        self.assertEqual(lv["best_affection"], 9)
+        self.assertEqual(lv["warm_rate"], 0.7)
+
     def test_profile_tags_with_evidence(self) -> None:
         result = analyze_user(self.home)
         tags = {t["tag"] for t in result["profile"]}
@@ -86,6 +115,10 @@ class AnalysisTestCase(unittest.TestCase):
         self.assertIn("深思熟虑", tags)          # 平均 5s
         self.assertIn("不服输", tags)            # 连败仍战
         self.assertIn("套路坚定", tags)          # 连出 3 次石头
+        self.assertIn("经营有道", tags)          # 净资产 340
+        self.assertIn("长线思维", tags)          # 升级投入且未破产
+        self.assertIn("恋爱脑赢家", tags)        # 告白成功
+        self.assertIn("高情商选手", tags)        # 共情/真诚 60%
         for t in result["profile"]:
             self.assertTrue(t["evidence"])       # 每条标签都有数据依据
 
@@ -93,19 +126,27 @@ class AnalysisTestCase(unittest.TestCase):
         result = analyze_user(self.home)
         amap = {a["id"]: a["unlocked"] for a in result["achievements"]}
         self.assertTrue(amap["first_play"])
-        self.assertTrue(amap["all_games"])        # 种子数据四款都有 end
+        self.assertTrue(amap["all_games"])        # 种子数据六款都有 end
         self.assertTrue(amap["tile_256"])
         self.assertFalse(amap["tile_1024"])
+        self.assertFalse(amap["tile_2048"])
         self.assertTrue(amap["score_1000"])
         self.assertTrue(amap["snake_12"])
         self.assertFalse(amap["gomoku_win"])
         self.assertTrue(amap["streak_3"])
+        self.assertTrue(amap["rich_profit"])      # 净资产 340 ≥ 300
+        self.assertTrue(amap["rich_tycoon"])      # 店面 L3
+        self.assertTrue(amap["love_confess"])     # 告白成功
+        self.assertTrue(amap["love_empath"])      # 共情率 60% ≥ 50%，步数 ≥ 8
 
     def test_goals_inference(self) -> None:
         result = analyze_user(self.home)
         goals = {(g["game"], g["goal"]) for g in result["goals"]}
         self.assertTrue(any(g == "g2048" and "1024" in t for g, t in goals))   # 512 → 冲 1024
         self.assertTrue(any(g == "gomoku" and "赢 ohmo 一局" in t for g, t in goals))
+        self.assertFalse(any(g == "rich" for g, _ in goals))   # 净资产已达标且 L3，无目标
+        # 信任 6 < 10 → love 有"刷信任"目标
+        self.assertTrue(any(g == "love" and "信任" in t for g, t in goals))
 
     def test_timeline_sorted_desc(self) -> None:
         result = analyze_user(self.home)
@@ -119,8 +160,63 @@ class AnalysisTestCase(unittest.TestCase):
         result = analyze_user(empty)
         self.assertEqual(result["total_plays"], 0)
         self.assertEqual(result["profile"], [])
-        self.assertEqual(len(result["achievements"]), 10)
-        self.assertEqual(len(result["goals"]), 4)  # 全部"还没玩过"
+        self.assertEqual(len(result["achievements"]), 15)
+        self.assertEqual(len(result["goals"]), 6)  # 全部"还没玩过"
+
+
+class RichLoveAnalysisTestCase(unittest.TestCase):
+    """大富翁/恋爱模拟专项：经营画像与破产情形、恋爱风格分布。"""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_bankrupt_and_pushy(self) -> None:
+        from games.store import append_event
+        # 大富翁：两次破产、零升级
+        for i in range(2):
+            append_event(self.home, "rich", "start", {})
+            append_event(self.home, "rich", "move", {"day": 1, "action": "restock"})
+            append_event(self.home, "rich", "move", {"day": 2, "action": "open", "price": 4, "sold": 0, "revenue": 0})
+            append_event(self.home, "rich", "end", {"days": 4, "cash": 10, "stock": 0, "level": 1, "rep": 50,
+                                                    "net_worth": 10, "profit": -90, "cause": "bankrupt",
+                                                    "ending": "bankrupt"})
+        # 恋爱模拟：莽撞冷淡为主，遗憾收场
+        append_event(self.home, "love", "start", {})
+        for i, style in enumerate(["pushy", "cold", "pushy", "cold", "pushy", "cold", "pushy", "cold"], start=1):
+            append_event(self.home, "love", "move", {"scene": i, "style": style, "affection": -3, "trust": -3})
+        append_event(self.home, "love", "end", {"ending": "missed", "affection": -4, "trust": -5,
+                                                "scenes": 8, "duration_s": 90})
+
+        result = analyze_user(self.home)
+        rc = result["per_game"]["rich"]
+        self.assertEqual(rc["bankrupts"], 2)
+        self.assertEqual(rc["best_net"], 10)
+        lv = result["per_game"]["love"]
+        self.assertEqual(lv["confessed"], 0)
+        self.assertEqual(lv["warm_rate"], 0.0)
+
+        tags = {t["tag"] for t in result["profile"]}
+        self.assertIn("敢赌敢冲", tags)
+        self.assertIn("直球选手", tags)
+        self.assertNotIn("经营有道", tags)
+        self.assertNotIn("恋爱脑赢家", tags)
+
+        amap = {a["id"]: a["unlocked"] for a in result["achievements"]}
+        self.assertFalse(amap["rich_profit"])
+        self.assertFalse(amap["love_confess"])
+        self.assertFalse(amap["love_empath"])
+
+        goals = {(g["game"], g["goal"]) for g in result["goals"]}
+        self.assertTrue(any(g == "rich" and "300" in t for g, t in goals))
+        self.assertTrue(any(g == "love" and "告白" in t for g, t in goals))
+
+        tl = result["timeline"]
+        self.assertEqual({t["game"] for t in tl}, {"rich", "love"})
+        self.assertTrue(any("破产" in t["summary"] for t in tl if t["game"] == "rich"))
 
 
 class SessionStreakTestCase(unittest.TestCase):

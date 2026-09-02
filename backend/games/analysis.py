@@ -21,7 +21,8 @@ from typing import Any
 
 from games.store import ALLOWED_GAMES, GAMES_DIR
 
-GAME_LABELS = {"g2048": "2048", "snake": "贪吃蛇", "gomoku": "五子棋", "rps": "猜拳"}
+GAME_LABELS = {"g2048": "2048", "snake": "贪吃蛇", "gomoku": "五子棋", "rps": "猜拳",
+               "rich": "大富翁", "love": "恋爱模拟"}
 DIR_CN = {"up": "上", "down": "下", "left": "左", "right": "右"}
 
 SESSION_GAP_MINUTES = 60  # 相邻终局间隔超过该值视为新会话
@@ -176,11 +177,64 @@ def _analyze_rps(rows: list[dict]) -> dict:
     }
 
 
+def _analyze_rich(rows: list[dict]) -> dict:
+    """大富翁（经营模拟）：经营选择分布、净资产、破产次数——长线思维素材。"""
+    ends = [r for r in rows if r.get("type") == "end"]
+    moves = [r for r in rows if r.get("type") == "move"]
+    actions = Counter(str(m.get("action")) for m in moves)
+    best_net = max((int(e.get("net_worth", 0) or 0) for e in ends), default=0)
+    max_level = max((int(e.get("level", 1) or 1) for e in ends), default=0)
+    profitable = sum(1 for e in ends if int(e.get("net_worth", 0) or 0) >= 200)
+    bankrupts = sum(1 for e in ends if e.get("cause") == "bankrupt")
+    days = [int(e.get("days", 0) or 0) for e in ends if e.get("days")]
+    return {
+        "plays": len(ends),
+        "best_net": best_net,
+        "max_level": max_level,
+        "profitable_plays": profitable,
+        "bankrupts": bankrupts,
+        "avg_days": round(sum(days) / len(days), 1) if days else None,
+        "upgrades": actions.get("upgrade", 0),
+        "action_mix": dict(actions.most_common()),
+    }
+
+
+LOVE_WARM_STYLES = ("empathic", "honest")
+LOVE_PUSHY_STYLES = ("pushy", "cold")
+
+
+def _analyze_love(rows: list[dict]) -> dict:
+    """恋爱模拟：选择风格分布（共情/真诚 vs 莽撞/冷淡）、心动信任、结局——恋爱思维素材。"""
+    ends = [r for r in rows if r.get("type") == "end"]
+    moves = [r for r in rows if r.get("type") == "move"]
+    styles = Counter(str(m.get("style")) for m in moves)
+    confessed = sum(1 for e in ends if e.get("ending") == "confessed")
+    friend = sum(1 for e in ends if e.get("ending") == "friend")
+    best_affection = max((int(e.get("affection", 0) or 0) for e in ends), default=0)
+    best_trust = max((int(e.get("trust", 0) or 0) for e in ends), default=0)
+    warm = sum(styles.get(s, 0) for s in LOVE_WARM_STYLES)
+    pushy = sum(styles.get(s, 0) for s in LOVE_PUSHY_STYLES)
+    total = sum(styles.values())
+    return {
+        "plays": len(ends),
+        "confessed": confessed,
+        "friend_endings": friend,
+        "best_affection": best_affection,
+        "best_trust": best_trust,
+        "warm_moves": warm,
+        "pushy_moves": pushy,
+        "style_mix": dict(styles.most_common()),
+        "warm_rate": round(warm / total, 2) if total else None,
+    }
+
+
 _ANALYZERS = {
     "g2048": _analyze_g2048,
     "snake": _analyze_snake,
     "gomoku": _analyze_gomoku,
     "rps": _analyze_rps,
+    "rich": _analyze_rich,
+    "love": _analyze_love,
 }
 
 
@@ -189,8 +243,9 @@ _ANALYZERS = {
 def _build_profile(per_game: dict, sessions: dict | None = None) -> list[dict]:
     tags: list[dict] = []
 
-    g, s, w, r = per_game.get("g2048", {}), per_game.get("snake", {}), \
-        per_game.get("gomoku", {}), per_game.get("rps", {})
+    g, s, w, r, rc, lv = (per_game.get("g2048", {}), per_game.get("snake", {}),
+                          per_game.get("gomoku", {}), per_game.get("rps", {}),
+                          per_game.get("rich", {}), per_game.get("love", {}))
 
     # 风险偏好：贪吃蛇死法 + 长度
     if s.get("plays"):
@@ -233,10 +288,38 @@ def _build_profile(per_game: dict, sessions: dict | None = None) -> list[dict]:
     if r.get("best_streak", 0) >= 3:
         tags.append({"tag": "套路坚定", "evidence": f"猜拳连出同一拳 {r['best_streak']} 次"})
 
+    # 长线思维：大富翁经营（升级投入、盈利、破产后的再出发）
+    if rc.get("plays"):
+        if rc.get("best_net", 0) >= 300:
+            tags.append({"tag": "经营有道",
+                         "evidence": f"大富翁小店净资产冲到 {rc['best_net']}"})
+        if rc.get("upgrades", 0) >= 3 and not rc.get("bankrupts"):
+            tags.append({"tag": "长线思维",
+                         "evidence": f"大富翁累计花成本升级店面 {rc['upgrades']} 次且从未破产，看得远"})
+        elif rc.get("bankrupts", 0) >= 2:
+            tags.append({"tag": "敢赌敢冲",
+                         "evidence": f"大富翁破产 {rc['bankrupts']} 次还在开新店，胆子大"})
+
+    # 恋爱思维：恋爱模拟（共情/真诚占比、告白结局）
+    if lv.get("plays"):
+        if lv.get("confessed", 0) >= 1:
+            tags.append({"tag": "恋爱脑赢家",
+                         "evidence": f"恋爱模拟成功走到告白（心动最高 {lv['best_affection']}）"})
+        warm_rate = lv.get("warm_rate")
+        if warm_rate is not None:
+            total_styles = sum(lv.get("style_mix", {}).values())
+            if total_styles >= 8 and warm_rate >= 0.5:
+                tags.append({"tag": "高情商选手",
+                             "evidence": f"恋爱模拟 {int(warm_rate * 100)}% 的选择走共情/真诚路线"})
+            elif total_styles >= 8 and (lv.get("pushy_moves", 0) / total_styles) >= 0.4:
+                tags.append({"tag": "直球选手",
+                             "evidence": "恋爱模拟里常硬冲或冷场，谈恋爱靠勇气"})
+
     # 好奇心：玩过的游戏数
     played = sum(1 for v in per_game.values() if v.get("plays"))
     if played == len(per_game):
-        tags.append({"tag": "全都想试试", "evidence": f"四款游戏都玩过（共 {sum(v['plays'] for v in per_game.values())} 局）"})
+        tags.append({"tag": "全都想试试",
+                     "evidence": f"{len(per_game)} 款游戏都玩过（共 {sum(v['plays'] for v in per_game.values())} 局）"})
     elif played >= 2:
         tags.append({"tag": "好奇心旺", "evidence": f"已体验 {played} 款游戏"})
 
@@ -252,28 +335,36 @@ def _build_profile(per_game: dict, sessions: dict | None = None) -> list[dict]:
 
 _ACHIEVEMENT_DEFS: list[dict] = [
     {"id": "first_play", "name": "初来乍到", "desc": "完成第一局游戏"},
-    {"id": "all_games", "name": "全能玩家", "desc": "四款游戏都玩过"},
+    {"id": "all_games", "name": "全能玩家", "desc": "六款游戏都玩过"},
     {"id": "tile_256", "name": "方块新秀", "desc": "2048 合出 256"},
     {"id": "tile_1024", "name": "方块大师", "desc": "2048 合出 1024"},
+    {"id": "tile_2048", "name": "巅峰时刻", "desc": "2048 合出 2048"},
     {"id": "score_1000", "name": "千分俱乐部", "desc": "2048 单局破 1000 分"},
     {"id": "snake_12", "name": "蛇皮走位", "desc": "贪吃蛇长度达到 12"},
     {"id": "gomoku_win", "name": "执黑首胜", "desc": "赢下 ohmo 一局五子棋"},
     {"id": "gomoku_100", "name": "百步棋手", "desc": "五子棋累计落子 100 步"},
     {"id": "fast_think", "name": "闪电手", "desc": "五子棋平均 1.5s 内落子（≥5 步）"},
     {"id": "streak_3", "name": "套路王", "desc": "猜拳连出同一拳 3 次"},
+    {"id": "rich_profit", "name": "第一桶金", "desc": "大富翁单局净资产 ≥ 300"},
+    {"id": "rich_tycoon", "name": "连锁大亨", "desc": "大富翁店面升到 3 级"},
+    {"id": "love_confess", "name": "心动时刻", "desc": "恋爱模拟告白成功"},
+    {"id": "love_empath", "name": "共情大师", "desc": "恋爱模拟过半选择走共情/真诚（≥8 步）"},
 ]
 
 
 def _compute_achievements(per_game: dict) -> list[dict]:
-    g, s, w, r = per_game.get("g2048", {}), per_game.get("snake", {}), \
-        per_game.get("gomoku", {}), per_game.get("rps", {})
+    g, s, w, r, rc, lv = (per_game.get("g2048", {}), per_game.get("snake", {}),
+                          per_game.get("gomoku", {}), per_game.get("rps", {}),
+                          per_game.get("rich", {}), per_game.get("love", {}))
     played_any = any(v.get("plays") for v in per_game.values())
     played_all = all(v.get("plays") for v in per_game.values())
+    love_total = sum(lv.get("style_mix", {}).values())
     unlocked = {
         "first_play": played_any,
         "all_games": played_all,
         "tile_256": g.get("max_tile", 0) >= 256,
         "tile_1024": g.get("max_tile", 0) >= 1024,
+        "tile_2048": bool(g.get("reach_2048")) or g.get("max_tile", 0) >= 2048,
         "score_1000": g.get("best_score", 0) >= 1000,
         "snake_12": s.get("len_max", 0) >= 12,
         "gomoku_win": (w.get("wins", 0)) >= 1,
@@ -281,6 +372,10 @@ def _compute_achievements(per_game: dict) -> list[dict]:
         "fast_think": w.get("think_s_avg") is not None and w["think_s_avg"] <= 1.5
         and w.get("think_samples", 0) >= 5,
         "streak_3": r.get("best_streak", 0) >= 3,
+        "rich_profit": rc.get("best_net", 0) >= 300,
+        "rich_tycoon": rc.get("max_level", 0) >= 3,
+        "love_confess": lv.get("confessed", 0) >= 1,
+        "love_empath": love_total >= 8 and (lv.get("warm_rate") or 0) >= 0.5,
     }
     return [{**d, "unlocked": bool(unlocked.get(d["id"]))} for d in _ACHIEVEMENT_DEFS]
 
@@ -289,8 +384,9 @@ def _compute_achievements(per_game: dict) -> list[dict]:
 
 def _infer_goals(per_game: dict) -> list[dict]:
     goals: list[dict] = []
-    g, s, w, r = per_game.get("g2048", {}), per_game.get("snake", {}), \
-        per_game.get("gomoku", {}), per_game.get("rps", {})
+    g, s, w, r, rc, lv = (per_game.get("g2048", {}), per_game.get("snake", {}),
+                          per_game.get("gomoku", {}), per_game.get("rps", {}),
+                          per_game.get("rich", {}), per_game.get("love", {}))
 
     if g.get("plays"):
         mt = g["max_tile"]
@@ -309,6 +405,16 @@ def _infer_goals(per_game: dict) -> list[dict]:
             goals.append({"game": "gomoku", "goal": "五子棋胜率过五成"})
     if r.get("plays") and (r.get("win_rate") or 0) < 0.5:
         goals.append({"game": "rps", "goal": "猜拳胜率扳回五成"})
+    if rc.get("plays"):
+        if rc["best_net"] < 300:
+            goals.append({"game": "rich", "goal": f"小店净资产冲到 300（当前纪录 {rc['best_net']}）"})
+        elif rc.get("max_level", 0) < 3:
+            goals.append({"game": "rich", "goal": f"把店面升到 3 级（当前 L{rc['max_level']}）"})
+    if lv.get("plays"):
+        if lv.get("confessed", 0) == 0:
+            goals.append({"game": "love", "goal": "谈赢一场：恋爱模拟告白成功"})
+        elif lv.get("best_trust", 0) < 10:
+            goals.append({"game": "love", "goal": "再谈一次，把信任值刷到 10 以上"})
     for gid, label in GAME_LABELS.items():
         if not per_game.get(gid, {}).get("plays"):
             goals.append({"game": gid, "goal": f"还没玩过{label}，去试试？"})
@@ -317,6 +423,8 @@ def _infer_goals(per_game: dict) -> list[dict]:
 
 # ---------- 轨迹时间线 ----------
 
+_LOVE_ENDING_CN = {"confessed": "告白成功", "friend": "成为朋友", "missed": "遗憾收场"}
+
 _SUMMARY_FNS = {
     "g2048": lambda e: f"得分 {e.get('score')} · 最大方块 {e.get('max_tile')}",
     "snake": lambda e: f"{e.get('score')} 个食物 · {e.get('death')} 终",
@@ -324,6 +432,9 @@ _SUMMARY_FNS = {
         else "ohmo 赢了" if e.get("winner") == "ai" else "平局",
     "rps": lambda e: f"{e.get('user_score')}:{e.get('ai_score')} "
         + ("你赢" if e.get("winner") == "user" else "ohmo 赢" if e.get("winner") == "ai" else "平"),
+    "rich": lambda e: f"净资产 {e.get('net_worth', 0)} · 店面 L{e.get('level', 1)}"
+        + (" · 破产" if e.get("cause") == "bankrupt" else ""),
+    "love": lambda e: f"{_LOVE_ENDING_CN.get(e.get('ending'), e.get('ending'))} · 心动 {e.get('affection', 0)}",
 }
 
 

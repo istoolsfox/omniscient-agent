@@ -15,7 +15,8 @@ from typing import Any
 GAMES_DIR = "games"
 
 # 允许落盘的游戏标识与事件类型（白名单，防路径穿越与垃圾数据）
-ALLOWED_GAMES = frozenset({"rps", "g2048", "snake", "gomoku"})
+# rich=大富翁经营模拟，love=恋爱模拟（模块二：理性棋类之外补齐感性与长线经营）
+ALLOWED_GAMES = frozenset({"rps", "g2048", "snake", "gomoku", "rich", "love"})
 ALLOWED_TYPES = frozenset({"start", "move", "end", "event", "insight"})
 MAX_DATA_BYTES = 8 * 1024  # 单条 data 上限
 # 服务端保留字段：客户端 data 携带会伪造事件类型/时间戳（如 data.type="end" 刷成就）
