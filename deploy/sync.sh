@@ -22,7 +22,8 @@ cd "$REPO"
 SSH_HOST="${HOST:-toolsfox-ohmo}"
 REMOTE_BASE="~/omniscient-agent"
 MODE="sync"            # sync | check | full
-EXCLUDE_KNW="--exclude=backend/knowledge/"
+# 同理必须锚定传输根：backend/ 为根时语料目录是 /knowledge/
+EXCLUDE_KNW="--exclude=/knowledge/"
 
 case "$1" in
   --check) MODE="check" ;;
@@ -41,14 +42,18 @@ ssh -o BatchMode=yes -o ConnectTimeout=8 "$SSH_HOST" 'echo OK' >/dev/null
 echo "   目标: $SSH_HOST:$REMOTE_BASE"
 
 # rsync 参数：archive+压缩，排除虚拟环境/缓存/.env，只同步 backend 源码 + schema.sql
+# 注意 exclude 以 / 开头锚定"传输根"（源是 backend/，故 /.env 即 backend/.env）。
+# 不能写成 'backend/.env'——相对传输根解析不到该路径，排除静默失效，
+# 曾把本地 .env 推上服务器覆盖独立配置（丢 ALLOWED_HOSTS/DATABASE_URL → 403 + 会话存储瘫痪）。
 RSYNC_ARGS=(
   -az --compress
   -e "ssh -o BatchMode=yes"
   --exclude='__pycache__/'
   --exclude='*.py[cod]'
   --exclude='*.log'
-  --exclude='backend/.env'    # 服务器本地 .env 有权独立，绝不覆盖
-  --exclude='/OpenHarness/'
+  --exclude='/.env'           # 服务器本地 .env 有权独立，绝不覆盖
+  --exclude='/.venv/'
+  --exclude='/users/'         # 用户沙箱数据只存在于服务器，绝不回灌
   $EXCLUDE_KNW
 )
 
@@ -69,6 +74,9 @@ if [ "$MODE" = "check" ]; then
 fi
 
 echo "== [3/4] 重启服务 =="
+# 部署保险：确认服务器 .env 关键行仍在（防止 .env 被意外覆盖后带病重启）
+ssh "$SSH_HOST" "grep -q '^OMNISCIENT_ALLOWED_HOSTS=' $REMOTE_BASE/backend/.env" \
+  || { echo "❌ 服务器 .env 缺 OMNISCIENT_ALLOWED_HOSTS，中止重启（见 deploy/README.md）"; exit 1; }
 ssh "$SSH_HOST" 'sudo systemctl restart ohmo-agent && sleep 4 && sudo systemctl is-active ohmo-agent'
 
 echo "== [4/4] 健康检查 =="
