@@ -39,3 +39,23 @@ CREATE TABLE IF NOT EXISTS llm_usage (
 );
 CREATE INDEX IF NOT EXISTS idx_usage_user ON llm_usage(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_usage_created ON llm_usage(created_at);
+
+-- 位置感知（模块六）：用户显式开启后上报，只存 ~1.1km 粗化网格，绝不存精确坐标
+CREATE TABLE IF NOT EXISTS location_events (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  grid TEXT NOT NULL,                  -- "纬,经" 各保留 2 位小数（≈1.1km 网格）
+  label TEXT NOT NULL DEFAULT '',      -- 反地理编码的简短地名（可空，如"杭州市 西湖区"）
+  local_date DATE NOT NULL,
+  local_hour SMALLINT NOT NULL CHECK (local_hour BETWEEN 0 AND 23),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (user_id, grid, local_date, local_hour)   -- 每网格每小时至多一条，体量极小
+);
+CREATE INDEX IF NOT EXISTS idx_loc_user ON location_events(user_id, local_date DESC);
+
+-- 网格 → 地名 缓存（外部反地理编码只查一次）
+CREATE TABLE IF NOT EXISTS location_labels (
+  grid TEXT PRIMARY KEY,
+  label TEXT NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);

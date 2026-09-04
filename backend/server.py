@@ -153,6 +153,18 @@ class GameInsightReq(BaseModel):
     game: str = Field(..., max_length=24)
 
 
+class OnboardingAnswer(BaseModel):
+    answer: str = Field(default="", max_length=500)
+
+
+class LocationReport(BaseModel):
+    """位置上报：服务端只保留 ~1.1km 粗化网格，原始坐标即用即弃。"""
+
+    lat: float = Field(..., ge=-90, le=90)
+    lon: float = Field(..., ge=-180, le=180)
+    accuracy: float | None = Field(default=None, ge=0, le=100_000)
+
+
 app: FastAPI | None = None
 service: MultiUserChatService | None = None
 
@@ -709,6 +721,9 @@ def build_app() -> FastAPI:
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
         if result.get("finished"):
+            from games.profile_sync import sync_game_profile
+
+            sync_game_profile(user.home)  # 画像反哺（失败静默）
             record = game.last_match_record()
             if record:
                 threading.Thread(target=_insight_job, args=(user, record), daemon=True).start()
@@ -732,6 +747,12 @@ def build_app() -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         record = append_event(user.home, payload.game, payload.type, payload.data)
+        if payload.type == "end":
+            # 游戏画像反哺：终局即把行为分析同步进 user.md（毫秒级，失败静默），
+            # 让 ohmo 聊天/主动关怀能自然引用游戏行为
+            from games.profile_sync import sync_game_profile
+
+            sync_game_profile(user.home)
         return {"ok": True, "ts": record["ts"]}
 
     def _game_insight_job(user, game: str) -> None:
@@ -799,6 +820,103 @@ def build_app() -> FastAPI:
         from games.analysis import analyze_user
 
         return analyze_user(user.home)
+
+    # ---------- 新用户引导问卷（onboarding） ----------
+
+    @app.get("/v1/onboarding/{user_id}")
+    def onboarding_status(user_id: str, _: None = Depends(_auth)) -> dict[str, Any]:
+        try:
+            user = get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        import onboarding
+
+        return onboarding.status(user.home)
+
+    @app.post("/v1/onboarding/{user_id}")
+    def onboarding_submit(user_id: str, payload: OnboardingAnswer, _: None = Depends(_auth)) -> dict[str, Any]:
+        try:
+            user = get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        import onboarding
+
+        return onboarding.submit(user.home, user.user_id, payload.answer)
+
+    @app.post("/v1/onboarding/{user_id}/skip")
+    def onboarding_skip(user_id: str, _: None = Depends(_auth)) -> dict[str, Any]:
+        try:
+            user = get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        import onboarding
+
+        return onboarding.skip(user.home)
+
+    # ---------- 位置感知（模块六完整版；显式开启 + 粗化网格存储） ----------
+
+    @app.post("/v1/location/{user_id}")
+    def location_report(user_id: str, payload: LocationReport, _: None = Depends(_auth)) -> dict[str, Any]:
+        """记录一次位置上报（每网格每小时去重；坐标服务端立即粗化，绝不落盘原值）。"""
+        try:
+            user = get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if not conversations_enabled():
+            raise HTTPException(status_code=503, detail="位置感知未启用（未配置 DATABASE_URL）")
+        import locations
+
+        try:
+            info = locations.record(user.user_id, payload.lat, payload.lon)
+        except Exception:
+            raise HTTPException(status_code=502, detail="位置记录暂时不可用")
+        return {"ok": True, **info}
+
+    @app.get("/v1/location/{user_id}/summary")
+    def location_summary(user_id: str, _: None = Depends(_auth)) -> dict[str, Any]:
+        """常在地摘要：家/公司网格与当前场所推断（供前端展示）。"""
+        try:
+            user = get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if not conversations_enabled():
+            raise HTTPException(status_code=503, detail="位置感知未启用（未配置 DATABASE_URL）")
+        import awareness as aw
+        import locations
+
+        summary = locations.place_summary(user.user_id)
+        inferred = aw.infer_place(summary)
+        return {
+            "place": inferred.get("place"),
+            "label": inferred.get("label"),
+            "events": sum(len(v) for v in (summary.get("night"), summary.get("work")) if v),
+        }
+
+    @app.delete("/v1/location/{user_id}")
+    def location_purge(user_id: str, _: None = Depends(_auth)) -> dict[str, Any]:
+        """关闭位置感知：删光该用户全部位置数据。"""
+        try:
+            user = get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if not conversations_enabled():
+            raise HTTPException(status_code=503, detail="位置感知未启用（未配置 DATABASE_URL）")
+        import locations
+
+        removed = locations.purge(user.user_id)
+        return {"ok": True, "removed": removed}
 
     web_index = Path(__file__).resolve().parent / "web" / "index.html"
 

@@ -70,6 +70,47 @@ def current_location(context_texts: list[str]) -> dict[str, Any]:
     return {"location": None, "evidence": None}
 
 
+def infer_place(summary: dict[str, Any], latest: str | None = None) -> dict[str, Any]:
+    """由位置事件摘要（locations.place_summary 输出）推断当前场所。
+
+    纯函数：夜间频次最高的网格 ≈ 家，工作日白天最高 ≈ 公司/常在地；
+    当前网格等于其一 → home/work，有数据但不匹配 → out，无数据 → None。
+
+    summary: {night: {grid: n}, work: {grid: n}, labels: {grid: label}}
+    latest: 最近一次上报的网格（None 则取 summary['latest']）。
+    """
+    night = summary.get("night") or {}
+    work = summary.get("work") or {}
+    labels = summary.get("labels") or {}
+    cur = latest if latest is not None else summary.get("latest")
+
+    def top(counter: dict[str, int]) -> str | None:
+        if not counter:
+            return None
+        best = max(counter.items(), key=lambda kv: kv[1])
+        return best[0] if best[1] >= 2 else None  # 至少出现 2 个独立小时才可信
+
+    home_grid = top(night)
+    work_grid = top(work)
+    if not work_grid and home_grid:
+        work_grid = home_grid  # 事件太少时工作时段先归到常在地
+
+    if not cur:
+        return {"place": None, "label": None, "home_grid": home_grid, "work_grid": work_grid}
+    if cur == home_grid:
+        place = "home"
+    elif cur == work_grid:
+        place = "work"
+    else:
+        place = "out"
+    return {
+        "place": place,
+        "label": labels.get(cur) or None,
+        "home_grid": home_grid,
+        "work_grid": work_grid,
+    }
+
+
 # ---------------- 关系阶段 ----------------
 
 STAGES = [

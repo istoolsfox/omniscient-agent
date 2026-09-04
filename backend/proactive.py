@@ -272,7 +272,8 @@ def read_persona(user_home: Path) -> str:
     return "\n\n".join(parts)
 
 
-def _compute_awareness(user_home: Path, now: datetime) -> dict[str, Any]:
+def _compute_awareness(user_home: Path, now: datetime,
+                       user_id: str | None = None) -> dict[str, Any]:
     """汇总作息/位置/关系阶段感知，供主动消息调语气。任何一项失败都静默降级。"""
     try:
         import awareness as aw
@@ -290,6 +291,21 @@ def _compute_awareness(user_home: Path, now: datetime) -> dict[str, Any]:
         loc = aw.current_location(texts)
     except Exception:
         loc = {"location": None, "evidence": None}
+    try:
+        # 位置（完整版）：用户显式开启后的 location_events → 常在地推断。
+        # 文本推断优先——用户亲口说的比网格推断更准。
+        if user_id:
+            import locations as locations_mod
+
+            summary = locations_mod.place_summary(user_id)
+            inferred = aw.infer_place(summary)
+            if inferred.get("place"):
+                cn = {"home": "在家", "work": "在常在地", "out": "在外"}.get(inferred["place"], "")
+                label = inferred.get("label") or ""
+                loc = {"location": inferred["place"],
+                       "evidence": f"{cn}{('（' + label + '）') if label else ''}"}
+    except Exception:
+        pass  # 未开启位置上报 / 无 PG：保持文本推断结果
     try:
         # 关系阶段
         stage = aw.relationship_stage(
@@ -528,7 +544,7 @@ def run_cycle_for_user(user_home: Path, *, api_key: str, now: datetime | None = 
         persona = read_persona(user_home)
         fallback = TRIGGERS.get(trigger, (0, 0, "在想你。"))[2]
     gen = generate or generate_message
-    _awareness = _compute_awareness(user_home, now)
+    _awareness = _compute_awareness(user_home, now, user_id=user_id)
     try:
         ok, text = gen(trigger, persona, api_key=api_key, fallback=fallback,
                        awareness=_awareness, user_id=user_id)

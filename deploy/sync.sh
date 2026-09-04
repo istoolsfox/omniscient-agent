@@ -63,6 +63,8 @@ if [ "$MODE" = "check" ]; then RSYNC_DRY="--dry-run"; fi
 
 # 同步 backend/
 rsync "${RSYNC_ARGS[@]}" $RSYNC_DRY backend/ "$SSH_HOST:$REMOTE_BASE/backend/"
+# 部署脚本也保持对齐（backup.sh 由服务器 crontab 直接调用）
+rsync "${RSYNC_ARGS[@]}" $RSYNC_DRY deploy/ "$SSH_HOST:$REMOTE_BASE/deploy/"
 # 同时同步根目录的非目录文件（schema.sql 等）
 rsync "${RSYNC_ARGS[@]}" $RSYNC_DRY --include='*' --exclude='*/' \
   schema.sql "$SSH_HOST:$REMOTE_BASE/"

@@ -110,6 +110,38 @@ header {
 }
 .icon-btn:hover { background: var(--panel-in); color: var(--text); border-color: var(--line); }
 .icon-btn svg { width: 19px; height: 19px; }
+.icon-btn.on { color: #fff; background: linear-gradient(135deg, var(--acc-a), var(--acc-b)); box-shadow: 0 6px 16px -6px rgba(104, 98, 250, .55); }
+.icon-btn.on:hover { color: #fff; }
+
+/* ---------- 新用户引导问卷 ---------- */
+.ob-mask {
+  position: fixed; inset: 0; z-index: 60;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(8, 10, 16, .55);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+}
+.ob-card {
+  width: min(400px, calc(100vw - 40px));
+  background: var(--panel-solid); border: 1px solid var(--line); border-radius: 20px;
+  padding: 26px 24px 20px; text-align: center;
+  animation: rise .35s var(--ease-out) both;
+}
+.ob-emoji { font-size: 34px; line-height: 1; }
+.ob-card h3 { margin: 10px 0 4px; font-size: 18px; letter-spacing: -.01em; }
+.ob-sub { font-size: 12.5px; color: var(--text-3); margin: 0 0 16px; }
+.ob-q { font-size: 15.5px; font-weight: 650; margin-bottom: 12px; line-height: 1.5; }
+.ob-card input {
+  width: 100%; padding: 11px 14px; border-radius: 12px;
+  border: 1px solid var(--line); background: var(--panel-in); color: var(--text); font-size: 14px;
+}
+.ob-card input:focus { outline: none; border-color: rgba(120, 116, 250, .6); }
+.ob-hint { font-size: 11.5px; color: var(--text-3); margin-top: 6px; min-height: 15px; text-align: left; }
+.ob-actions { display: flex; gap: 10px; margin-top: 16px; }
+.ob-actions button { flex: 1; padding: 9px 0; border-radius: 999px; font-size: 13.5px; transition: all .2s var(--ease-out); }
+.ob-actions #obSkip { color: var(--text-3); border: 1px solid var(--line); background: transparent; }
+.ob-actions #obSkip:hover { color: var(--text); }
+.ob-actions #obNext { color: #fff; font-weight: 600; background: linear-gradient(135deg, var(--acc-a), var(--acc-b)); box-shadow: 0 8px 20px -7px rgba(104, 98, 250, .6); }
+.ob-actions #obNext:hover { transform: scale(1.03); }
 html[data-theme="dark"] .icon-sun { display: block; } html[data-theme="dark"] .icon-moon { display: none; }
 html[data-theme="light"] .icon-sun { display: none; } html[data-theme="light"] .icon-moon { display: block; }
 
@@ -653,6 +685,9 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
     <button class="icon-btn" id="adminBtn" aria-label="管理后台" title="管理后台">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg>
     </button>
+    <button class="icon-btn" id="geoBtn" aria-label="位置感知" title="位置感知（默认关闭 · 只存约1公里网格 · 可一键清除）">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-6.8-5.4-6.8-10.2a6.8 6.8 0 1 1 13.6 0C18.8 15.6 12 21 12 21z"/><circle cx="12" cy="10.6" r="2.4"/></svg>
+    </button>
     <button class="icon-btn" id="gameBtn" aria-label="玩游戏" title="和 ohmo 玩一局">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 12h4M8 10v4M15 13h.01M18 11h.01"/><rect x="2.5" y="7" width="19" height="10" rx="5"/><path d="M12 7v-1.5a1.5 1.5 0 0 1 1.5-1.5h2"/></svg>
     </button>
@@ -1038,6 +1073,10 @@ async function send(raw) {
   setListening(0);
   addMsg("me", text, Date.now());
   showTyping();
+  /* 聊天唤起游戏（模块一×模块二联动）："我们来玩一把五子棋" → 自动开对应面板，
+     ohmo 仍照常回复。具体游戏名优先于泛化的"玩游戏"。 */
+  const gi = gameIntent(text);
+  if (gi) setTimeout(() => openGameHub(gi === "hub" ? undefined : gi), 500);
   try {
     const res = await api(`/v1/chat/${USER.user_id}`, {
       method: "POST", body: JSON.stringify({ message: text, conv_id: CONV_ID })
@@ -1083,8 +1122,22 @@ async function send(raw) {
     input.focus();
   }
 }
-function failBubble(msg, original) {
-  const row = document.createElement("div");
+/* 聊天唤起游戏的意图规则：具体游戏名优先，末条兜底"玩游戏/来一局"开中心 */
+const GAME_INTENTS = [
+  { re: /(五子棋|来盘棋|下一盘棋|下一局棋)/, id: "gomoku" },
+  { re: /贪吃蛇/, id: "snake" },
+  { re: /(2048|二〇四八|二零四八)/, id: "g2048" },
+  { re: /(猜拳|石头剪刀布|剪刀石头布)/, id: "rps" },
+  { re: /(大富翁|经营模拟)/, id: "rich" },
+  { re: /(恋爱模拟|恋爱小游戏)/, id: "love" },
+  { re: /(玩游戏|玩个游戏|来一局|来一把|开一局|开一把|游戏中心)/, id: "hub" },
+];
+function gameIntent(text) {
+  for (const it of GAME_INTENTS) if (it.re.test(text)) return it.id;
+  return null;
+}
+
+function failBubble(msg, original) {  const row = document.createElement("div");
   row.className = "row ai";
   row.innerHTML = `<div class="msg-avatar"><svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="15" fill="#fff" opacity=".95"/></svg></div>
     <div class="bubble error">${esc(msg)}
@@ -2202,6 +2255,106 @@ async function toggleAdmin() {
 }
 $("#adminBtn").addEventListener("click", toggleAdmin);
 
+/* ---------- 新用户引导问卷（先让 AI 对你有一个基础印象） ---------- */
+function showOnboarding(st) {
+  removeEl(document.querySelector(".ob-mask"));
+  const mask = document.createElement("div");
+  mask.className = "ob-mask";
+  mask.innerHTML = `
+    <div class="ob-card">
+      <div class="ob-emoji">🤝</div>
+      <h3>先认识一下你</h3>
+      <p class="ob-sub">几个小问题，让 ohmo 一开始就懂你一点 <span id="obStep"></span></p>
+      <div class="ob-q" id="obQ"></div>
+      <input id="obInput" autocomplete="off" maxlength="300">
+      <div class="ob-hint" id="obHint"></div>
+      <div class="ob-actions">
+        <button id="obSkip">跳过</button>
+        <button id="obNext">下一题</button>
+      </div>
+    </div>`;
+  document.body.appendChild(mask);
+  const inEl = mask.querySelector("#obInput");
+  const render = (s) => {
+    if (s.done) {
+      mask.remove();
+      addMsg("ai", "基础印象建好啦，我会一直记得你说的这些。接下来聊什么都行。", Date.now());
+      scrollDown(true);
+      return;
+    }
+    mask.querySelector("#obStep").textContent = `${s.step + 1}/${s.total}`;
+    mask.querySelector("#obQ").textContent = s.question;
+    mask.querySelector("#obHint").textContent = s.hint ? `比如：${s.hint}` : "";
+    inEl.value = "";
+    setTimeout(() => inEl.focus(), 80);
+  };
+  const next = async () => {
+    if (mask._busy) return;
+    mask._busy = true;
+    try {
+      render(await api(`/v1/onboarding/${USER.user_id}`, {
+        method: "POST", body: JSON.stringify({ answer: inEl.value })
+      }));
+    } catch (e) {
+      showErr(`提交失败：${e.message}`);
+    } finally {
+      mask._busy = false;
+    }
+  };
+  mask.querySelector("#obNext").addEventListener("click", next);
+  inEl.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) next(); });
+  mask.querySelector("#obSkip").addEventListener("click", async () => {
+    try { await api(`/v1/onboarding/${USER.user_id}/skip`, { method: "POST", body: "{}" }); } catch {}
+    mask.remove();
+  });
+  render(st);
+}
+
+/* ---------- 位置感知（默认关 · 显式授权 · ~1km 网格 · 关闭即清除） ---------- */
+const GEO_KEY = "ohmo_geo";
+const GEO_INTERVAL_MS = 30 * 60 * 1000;  // 半小时上报一次足够感知"在家/公司/外出"
+let geoTimer = null;
+
+function geoSend() {
+  if (!USER || !navigator.geolocation) return;
+  navigator.geolocation.getCurrentPosition((pos) => {
+    api(`/v1/location/${USER.user_id}`, {
+      method: "POST",
+      body: JSON.stringify({
+        lat: pos.coords.latitude, lon: pos.coords.longitude,
+        accuracy: pos.coords.accuracy ?? null
+      })
+    }).catch(() => {});
+  }, () => {
+    disableGeo(false);  // 授权被拒：本地关闭，不去服务器清数据
+    showErr("没有获得位置授权，已为你关闭位置感知");
+  }, { maximumAge: 600000, timeout: 8000 });
+}
+function enableGeo() {
+  if (!USER) return;
+  localStorage.setItem(GEO_KEY, "1");
+  $("#geoBtn").classList.add("on");
+  $("#geoBtn").title = "位置感知已开启（半小时一次 · 点按关闭并清除）";
+  geoSend();
+  clearInterval(geoTimer);
+  geoTimer = setInterval(geoSend, GEO_INTERVAL_MS);
+}
+function disableGeo(purge = true) {
+  localStorage.removeItem(GEO_KEY);
+  $("#geoBtn").classList.remove("on");
+  $("#geoBtn").title = "位置感知（默认关闭 · 只存约1公里网格 · 可一键清除）";
+  clearInterval(geoTimer);
+  geoTimer = null;
+  if (purge && USER) api(`/v1/location/${USER.user_id}`, { method: "DELETE" }).catch(() => {});
+}
+function restoreGeo() {
+  if (localStorage.getItem(GEO_KEY) && USER) enableGeo();
+}
+$("#geoBtn").addEventListener("click", () => {
+  if (!USER) return;
+  localStorage.getItem(GEO_KEY) ? disableGeo() : enableGeo();
+});
+
 /* ---------- 启动 ---------- */
 (async function boot() {
   const auth = getAuth();
@@ -2212,6 +2365,11 @@ $("#adminBtn").addEventListener("click", toggleAdmin);
     USER = { user_id: info.user_id, display_name: info.display_name, is_staff: !!info.is_staff };
     if (USER.is_staff) $("#adminBtn").style.display = "inline-flex";
     else $("#adminBtn").style.display = "none";
+    /* 新用户引导问卷（done 后无感）；位置感知恢复上次的选择 */
+    api(`/v1/onboarding/${USER.user_id}`)
+      .then(ob => { if (ob && ob.done === false) showOnboarding(ob); })
+      .catch(() => {});
+    restoreGeo();
     /* 会话优先：有 PG 会话则自动进入最近一个，无则退回旧的平铺历史 */
     try {
       const convs = await api(convUrl(""));

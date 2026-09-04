@@ -3,19 +3,22 @@
 服务器：Ubuntu 24.04 / 2 核 1.6G / 阿里云 ECS `118.178.142.2`，SSH 别名 `toolsfox-ohmo`。
 
 ## 访问方式
-- 站点：`http://118.178.142.2:8000/`（HTTP，无 HTTPS/域名）
+- 站点（HTTP）：`http://118.178.142.2:8000/`
+- 站点（HTTPS）：`https://118.178.142.2/`（自签证书，浏览器首次访问需"高级→继续访问"信任一次）
 - SSH：`ssh toolsfox-ohmo`
 
 ## 服务器进程架构
 | 组件 | 位置 | 说明 |
 |------|------|------|
 | Web 服务 | systemd `ohmo-agent` | FastAPI，监听 `0.0.0.0:8000` |
+| HTTPS 反代 | nginx `ohmo-tls` 站点 | 443 自签证书（SAN IP）→ `127.0.0.1:8000`；证书 `/etc/ssl/{certs/ohmo.crt,private/ohmo.key}`，10 年期 |
+| 每日备份 | crontab 04:30 | `deploy/backup.sh` → `~/omniscient-agent-backup/`（PG dump + 沙箱 tar，保留 14 天），Mac 端 `deploy/pull_backup.sh` 拉回 |
 | 运行 Python | `~/OpenHarness/.venv/bin/python` | **同时装有** openharness/ohmo + fastapi/psycopg（`uv pip install` 补过） |
 | 项目代码 | `~/omniscient-agent/` | **非 git 仓库**，靠 scp 对齐 |
 | OpenHarness | `~/OpenHarness/`（仓库外） | github.com/HKUDS/OpenHarness，`uv sync` 安装 |
 | 数据库 | `ohmo`（PostgreSQL 16 本地） | 用户 ohmo，密码见后端 `.env` |
 | 用户沙箱 | `~/.omniscient/users/<id>/` | 每用户 `.ohmo` 工作区 + `.openharness` 配置 |
-| 防火墙 | ufw（仅 22 + 8000） | 阿里云安全组放行 22 + 8000 |
+| 防火墙 | ufw（22 + 8000 + 443） | 阿里云安全组放行 22 + 8000 + 443（443 为 HTTPS 反代） |
 
 ## 为什么不慢一次、以后怎么同步最快
 
@@ -72,4 +75,15 @@ ssh toolsfox-ohmo 'sudo journalctl -u ohmo-agent -f'
     需要恢复 thinking 时在服务器 .env 设 `OPENHARNESS_THINKING=on`。
  5. **改 `chat/ohmo_chat.py` 或 `users.py` 后务必测试**：`sync.sh` 做了重启 + health，但真实对话需 `curl /v1/chat/<user>` 验证；安全改动还要复测注入。
  6. **SSH 公钥**：服务器 `~/.ssh/authorized_keys` 若被改动会被拒，必要时在阿里云控制台 VNC 修复（属主 toolsfox、600、含本机 jintunda@jintundadeMini 公钥）。
- 7. **服务器 `.env` 必须含 `OMNISCIENT_ALLOWED_HOSTS`**（如 `118.178.142.2`），否则 `/health` 之外的请求会被 host guard 拦成 403。sync.sh 排除 `.env` 不会覆盖它，但若 .env 被本地版覆盖会丢白名单——部署后 `curl http://<ip>:8000/health` 若 403，先查这行。rsync 同步排查路径：`ssh toolsfox-ohmo; grep ALLOWED ~/omniscient-agent/backend/.env`。
+ 7. **服务器 `.env` 必须含 `OMNISCIENT_ALLOWED_HOSTS`**（如 `118.178.142.2`），否则 `/health` 之外的请求会被 host guard 拦成 403。sync.sh 排除 `.env` 不会覆盖它，但若 .env 被本地版覆盖会丢白名单——部署后 `curl http://<ip>:8000/health` 若 403，先查这行。rsync 同步排查路径：`ssh toolsfox-ohmo; grep ALLOWED ~/omniscient-agent/backend/.env`。sync.sh 在重启前会校验这行，缺失直接中止。
+
+## HTTPS（nginx 自签反代）
+- 无域名，故自签 10 年期证书（CN=ohmo-118.178.142.2，SAN IP:118.178.142.2）；浏览器首访需手动信任。
+- nginx 站点 `/etc/nginx/sites-available/ohmo-tls`：443 → `127.0.0.1:8000`（`proxy_read_timeout 300s` 兼顾长回复）。
+- 改动后 `sudo nginx -t && sudo systemctl reload nginx`。
+- 若日后有域名：certbot 签发 Let's Encrypt，替换 ssl_certificate 两行与 server_name 即可，后端零改动。
+
+## 数据备份（每日 04:30）
+- 服务器 cron 跑 `deploy/backup.sh`：`pg_dump` ohmo 库 + tar 用户沙箱 `~/.omniscient/users`，保留 14 天，目录 `~/omniscient-agent-backup/`。
+- Mac 端随时 `./deploy/pull_backup.sh` 拉回本机 `~/Backups/ohmo-agent/`（异地容灾）。
+- 恢复：库 `gunzip -c ohmo-db-*.sql.gz | psql "$DATABASE_URL"`；沙箱 `tar xzf users-sandbox-*.tar.gz -C ~/.omniscient`。
