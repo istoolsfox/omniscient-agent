@@ -67,9 +67,25 @@ AI > 春刚，先别急着消化这些，我在。一个人在外面打拼…   
 4. 定制人格与用户画像（`~/.ohmo/soul.md`、`~/.ohmo/user.md`，模板见 `docs/soul.template.md`、`docs/user.template.md`）
 5. 开启记忆自进化（autodream / memory_extract）
 
-> ⚠️ **安全提醒**：早期提交曾把 DeepSeek API key 写死在代码里（已进 git 历史）。
-> 如果克隆的是旧版本，请先去 DeepSeek 控制台**吊销并重新生成** key；新代码只从
-> `backend/.env` 或环境变量读取，绝不写死。
+> ⚠️ **安全提醒**：早期提交曾把 DeepSeek API key 写死在代码里（已进 git 历史），
+> `backend/.env` 也曾长期随仓库提交（2026-09 起 `git rm --cached` 出库）。
+> **历史中的 key 一律视为已泄露**：请先去 DeepSeek 控制台吊销并重新生成；
+> 新代码只从 `backend/.env` 或环境变量读取，绝不写死。历史清洗步骤见
+> [deploy/README.md](deploy/README.md) 安全运维一节。
+
+## 🏗️ 架构（分层 + 依赖倒置）
+
+后端按「表现层 → 用例层 → 接口层（core/ports）→ 适配层（adapters）」分层，
+高层模块只依赖 `core/ports.py` 里定义的接口，具体实现（进程内 OpenHarness runtime /
+子进程 CLI、记忆存取、安全过滤）由 `adapters/factory.py` 组装注入——
+换实现只改 factory，高层零改动。全景图与修复清单见 **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**。
+
+| 能力 | 说明 |
+|---|---|
+| 🛡️ OhmoGateway | inproc（快）主 + subprocess（稳）备的链式网关：沙箱环境隔离（修复进程级环境污染）、全程超时（OHMO_TIMEOUT）、回复安全过滤 |
+| 🧠 MemoryStore | `.ohmo/memory` 唯一真相源：沉淀事实/进化提炼/记忆回调/聊天 runtime 同一套记忆（修复沉淀断链） |
+| ⏱️ 限流 | 聊天 30 次/分/用户 + 登录 10 次/分/IP（可配），超限 429 |
+| 🌊 沉淀 | 水位线持久化（PG `sediment_state`），事实窗口不再依赖"每条消息 2 行"的脆弱假设 |
 
 ## 💬 使用（类人对话模式）
 
@@ -192,6 +208,52 @@ curl "http://localhost:8000/v1/auth/login?username=alice&token=xxxx"
 - **一键清除**：再点按钮即关闭并删光该用户全部位置数据（`DELETE /v1/location/{user_id}`）
 - 需要 PostgreSQL（复用 `DATABASE_URL`）；未配置时端点返回 503，其余功能不受影响
 
+## 🧠 记忆透明面板 & 每日心情报到
+
+### 记忆透明（"你知道关于我的什么？"）
+
+顶栏书本图标打开——ohmo 记得你的每一条都摆在明面上，信任不靠黑盒：
+
+- **看**：`GET /v1/memory/{user_id}` 列出记忆层（`.ohmo/memory`，与聊天/沉淀/记忆回调同一真相源）
+  的全部条目（标题+正文+更新时间，最近在前）
+- **忘**：`DELETE /v1/memory/{user_id}/{title}` 删除单条——删掉他就真的不再记得（containment
+  校验防路径穿越，实现见 `adapters/memory_store.py`）
+- **教**：`POST /v1/memory/{user_id}` 亲手教他记一件事（如"我对芒果过敏"），走与沉淀事实同一层
+- 面板下方同时展示**快要发生的事**（事件型关怀的队列），完事了点一下就销掉
+
+### 每日心情报到（用户自评 ≠ ohmo 自己的情绪）
+
+顶栏爱心图标：6 个 emoji 快选（Russell 环状模型采样点）+ 可选一句话，一天一条可改口：
+
+- `POST /v1/daily-mood/{user_id}`（报到/改口）、`GET /v1/daily-mood/{user_id}?days=14`（曲线数据）
+- 前端用内联 SVG 画 14 天心情曲线（负效价暖红点、正效价蓝紫点），零依赖
+- 落 PG `mood_logs` 表（`backend/daily_mood.py`）；未配置 PG 时端点 503、面板仍可看
+
+## 🎙️ 语音对话（可选，未配置自动隐藏）
+
+- **语音输入**：输入框左侧麦克风按钮（配置后出现），点一下说话、说完再点一下，
+  录音转文字自动填进输入框（可改后发送）；MediaRecorder 采集，浏览器不兼容时隐藏
+- **回复朗读**：每条 AI 气泡带"朗读"小按钮，点按播放/停止（mp3 流式返回，前端零依赖）
+- 任何 **OpenAI 兼容音频服务**均可用（缺省按硅基流动配：SenseVoiceSmall 听写 +
+  CosyVoice2 合成，见 `backend/.env.example` 的 `VOICE_ASR_*`/`VOICE_TTS_*`）；
+  复用 openai SDK 零新依赖；未配 key 时端点 503、前端按钮整体隐藏
+- **隐私**：录音样本仅用于转发识别，服务端不落盘；样本会发往所配服务商
+- 技术实现：`backend/voice.py` + `GET /v1/voice/{user_id}/config`、
+  `POST /v1/voice/{user_id}/transcribe`、`POST /v1/voice/{user_id}/speak`（复用聊天限流）
+
+## 🆘 危机信号识别与求助路由（安全底线）
+
+以倾诉陪伴为核心的产品必须有这张安全网。纯函数检测（`backend/core/crisis.py`，零 LLM 成本）：
+
+- **两级识别**：高危（自杀/自伤意念与计划："不想活了""打算跳楼"）与中危（强烈绝望/负担感：
+  "撑不下去""觉得自己是累赘"）；口语误报先剥离再匹配（"累死了/想死你了/你去死吧"不触发），
+  全部模式可穷举测试
+- **安全优先于拟人**：高危消息**跳过倾听决策立即回应**——"多句一答"的节奏让路；
+  同时给 ohmo 注入陪伴守则（放下俏皮、接住情绪、不说教，自然带出求助资源）
+- **求助路由不依赖 LLM 自觉**：响应附带 `crisis.resources`（全国心理援助热线 12356、
+  北京 010-82951332、希望24热线 400-161-9995、紧急 120/110），前端确定性渲染求助卡片
+- 覆盖 Web（`multi_user.py`）与 CLI（`ohmo_chat.py`）两条对话链路
+
 ## 🌤️ 主动性关怀（Proactive Care）
 
 **Agent 不再只是被动应答——它会主动想到你。**
@@ -202,6 +264,9 @@ curl "http://localhost:8000/v1/auth/login?username=alice&token=xxxx"
 | 夜深休息（22:15–23:24） | 提醒别熬太久，早点睡 |
 | 长时间沉默（白天 ≥6 小时没说话） | 轻声问候近况 |
 | 记忆回调 | 到点重提你之前说过的某件事，追问近况 |
+| **你说过的事（事件型关怀）** | 聊天里提到"下周三面试""周末搬家"，沉淀管线自动提取日期入 `user_events` 表；**前一晚**与**当天**各轻轻提一次，完事了可手动销掉 |
+
+**情绪转柔**：连续 3 次每日心情报到都是低落/烦躁时，主动消息自动换成"轻轻陪着"的语气——不追问、不说教、不强行 cheer up。
 
 **防打扰护栏**（全部通过才会发）：
 - 安静时段 23:30–07:00 一律沉默
@@ -292,21 +357,32 @@ python backend/server.py --port 8000   # 启动多用户 HTTP 服务
 
 每个用户独立沙箱（数据隔离）+ 每用户自主进化，详见 **[docs/MULTI_USER.md](docs/MULTI_USER.md)**。
 
-## 📚 多学科知识库（ohmo skills）
+## 📚 多学科知识库（常驻手册 + 检索注入）
 
-按项目要求，结合**心理学、医学/中医、玄学/道家、世界观价值观、社会学/人际关系**等影响人发展的学说——
-每个学科做成一个 ohmo skill（源文件在 `backend/knowledge/<学科>/`，含 SKILL.md + references 知识文档），
-安装后对话时渐进披露按需加载：system prompt 只列名称+描述，聊到相关话题时模型自动调用
-`skill(name=...)` 加载全文。
+按项目要求，结合**心理学、医学/中医、玄学/道家、世界观价值观、社会学/人际关系、
+人生哲学、思维认知、人文社科**等影响人发展的学说构建知识语料
+（`backend/knowledge/` 下 9 个学科、37 份文档）。
 
-| Skill | 覆盖内容 | 来源 |
-|---|---|---|
-| `daoism` 道家 | 道德经、清静经、抱朴子、河图洛书、庄列文子 | GitHub 开源典籍库 |
-| `divination` 玄学 | 周易、八字、奇门遁甲、梅花易数、风水 | GitHub 开源典籍库 |
-| `tcm` 医学/中医 | 中医宝典、伤寒论、现代医药、养生调优 | GitHub 开源知识库 |
-| `psychology` 心理学 | 人格理论（大五/MBTI/依恋）、情绪管理、认知偏差、共情沟通 | 自建知识框架 |
-| `worldview` 世界观 | 论语、君主论、商君书、天道论道（东西方哲学） | GitHub 开源典籍库 |
-| `relationships` 人际关系 | 三十六计、五官识人术、社交策略 | GitHub 开源典籍库 |
+交付方式为「**两层知识架构**」（skill 渐进加载已退役，原因与数据见
+[docs/KNOWLEDGE_RAG.md](docs/KNOWLEDGE_RAG.md)——skill 工具在 inproc 主路径
+不可调，且实测模型自主选择漏调 41%+调偏 26%）：
+
+1. **常驻行为手册**：`knowledge/MANUAL.md`（对话原则/话题分诊/安全红线/AI 身份规则）
+   每轮必在注入，行为底色不依赖检索命中；
+2. **检索注入（RAG）**：用户消息 → 本地向量检索（`adapters/knowledge_retriever.py`）
+   → top-3 知识段落随对话注入。按标题切块 335 段，跨学科自动召回。
+
+| 组件 | 说明 |
+|---|---|
+| 语料 | `backend/knowledge/<学科>/`：daoism 道家 / divination 玄学 / tcm 中医 / psychology 心理学 / worldview 世界观 / relationships 人际 / philosophy 人生哲学 / thinking 思维认知 / humanities 人文社科 |
+| 嵌入 provider | `EMBEDDING_PROVIDER=auto`：配置任一 OpenAI 兼容 /embeddings 端点（百炼/火山/硅基流动/本地 Ollama）→ 语义检索；未配置 → 零依赖词法检索（纯标准库底座） |
+| 评测 | 27 条典型话术回归：词法 hit@3 **78%**（skill 路线基线 33%）；`python backend/scripts/eval_knowledge.py` |
+| 退役/恢复 skill 模式 | `python backend/scripts/install_knowledge.py`（缺省清理已装知识 skill；`--with-skills` 恢复） |
+
+多用户模式下知识为全局共享（不做用户隔离），检索与注入不增加任何用户数据面。
+
+安装语料后无需其它步骤：`start.sh` 启动即生效；改了语料跑
+`python backend/knowledge/build_index.py --force`（或重启服务自动重建词法索引）。
 
 安装（写入 OpenHarness 用户级技能目录 `$OPENHARNESS_CONFIG_DIR/skills`，即本机 `~/.openharness/skills`）：
 
@@ -364,6 +440,8 @@ python backend/scripts/acceptance_ohmo.py
 - [x] 模块二：游戏模块（棋类/猜拳/2048/贪吃蛇 + 大富翁经营模拟 + 恋爱模拟，行为节点全量落盘 + 终局洞察 + 画像反哺对话）
 - [x] 记忆管线打通 OpenHarness 分层记忆（沉淀事实写入用户记忆桶，签名去重；无 OpenHarness 时降级 pending_facts 表）
 - [x] 位置感知（完整版）：Geolocation 显式开启 → ~1.1km 粗化网格 → 家/公司/外出推断，主动消息贴合场景；默认关、一键清除
+- [x] 事件型主动关怀（聊天里提到的未来事件 → 前一晚/当天各提醒一次）+ 记忆透明面板（可看/可删/可教）+ 每日心情报到（14 天曲线 + 连续低落关怀转柔）
+- [x] 语音对话（ASR 听写 + 气泡朗读，OpenAI 兼容服务可选配）+ 危机信号识别与求助路由（高危免倾听 + 热线卡片，口语零误报）
 - [ ] 多渠道接入（飞书网关）
 - [ ] 游戏事件入库 PG（game_events 表，当前 JSONL 全量读在单用户量级下够用）
 

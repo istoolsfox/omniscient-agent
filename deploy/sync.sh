@@ -4,14 +4,14 @@
 # 用法（在本机 Mac 上执行，从项目根目录）:
 #   ./deploy/sync.sh                # 增量同步后端源码 + 重启（rsync 校验增量）
 #   ./deploy/sync.sh --check        # 只比对差异（rsync --dry-run），不改动服务器
-#   ./deploy/sync.sh --full         # 连 knowledge 大语料一起同步（首次或补全）
 #   deploy/HOST=xxx ./deploy/sync.sh   # 覆盖目标主机（默认 toolsfox-ohmo）
 #
 # 设计要点：
 #   - 服务器是"非 git 部署"（OpenHarness 在仓库外 ~/OpenHarness），用 rsync 对齐代码。
 #   - rsync 常驻连接批量校验 + 增量传输，比逐文件 scp/md5sum 快且可靠，天然跳过 unchanged。
 #   - .env（含密钥）与 OpenHarness/ 被 .gitignore 排除，绝不推送 .env（服务器有独立一份）。
-#   - 默认跳过 knowledge/ 大语料（--full 才同步，配 rsync 高效）。
+#   - knowledge/（语料 + 检索索引，共 ~2MB）随常规同步：知识检索层运行时要读语料，
+#     语料变了词法索引会在服务器现场自动重建（旧版默认跳过大语料的策略已过时）。
 #   - 结束后自动 systemctl restart，并做健康检查。
 #
 set -eo pipefail
@@ -21,9 +21,7 @@ cd "$REPO"
 
 SSH_HOST="${HOST:-toolsfox-ohmo}"
 REMOTE_BASE="~/omniscient-agent"
-MODE="sync"            # sync | check | full
-# 同理必须锚定传输根：backend/ 为根时语料目录是 /knowledge/
-EXCLUDE_KNW="--exclude=/knowledge/"
+MODE="sync"            # sync | check | full（full 为历史兼容，现与 sync 等价）
 
 case "$1" in
   --check) MODE="check" ;;
@@ -31,11 +29,6 @@ case "$1" in
   "")      MODE="sync" ;;
   *)       echo "未知参数: $1（支持 --check / --full）"; exit 1 ;;
 esac
-
-# --full 时也同步 knowledge/（大语料）
-if [ "$MODE" = "full" ]; then
-  EXCLUDE_KNW=""
-fi
 
 echo "== [1/4] 服务器连通性 =="
 ssh -o BatchMode=yes -o ConnectTimeout=8 "$SSH_HOST" 'echo OK' >/dev/null
@@ -47,6 +40,7 @@ echo "   目标: $SSH_HOST:$REMOTE_BASE"
 # 曾把本地 .env 推上服务器覆盖独立配置（丢 ALLOWED_HOSTS/DATABASE_URL → 403 + 会话存储瘫痪）。
 RSYNC_ARGS=(
   -az --compress
+  --itemize-changes          # 让 --check 模式真正打印差异清单（否则 dry-run 永远无输出，检查形同虚设）
   -e "ssh -o BatchMode=yes"
   --exclude='__pycache__/'
   --exclude='*.py[cod]'
@@ -54,7 +48,6 @@ RSYNC_ARGS=(
   --exclude='/.env'           # 服务器本地 .env 有权独立，绝不覆盖
   --exclude='/.venv/'
   --exclude='/users/'         # 用户沙箱数据只存在于服务器，绝不回灌
-  $EXCLUDE_KNW
 )
 
 echo "== [2/4] rsync 比对 + 同步 =="

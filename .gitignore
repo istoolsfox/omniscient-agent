@@ -1,8 +1,8 @@
 # ===== 敏感信息（绝不能提交）=====
-# 包含真实 API key / 数据库密码
+# 含真实 API key / 数据库密码。2026-09 起不再有"私有仓库特例"：
+# backend/.env 已 git rm --cached 出库（历史清洗见 deploy/README.md），
+# 服务器用自己独立的一份（sync.sh 本来就排除 .env 不回灌），本地文件保留在磁盘不入库。
 .env
-# 私有仓库特例：backend/.env 需要入库（内含 DeepSeek key）
-!backend/.env
 
 # ===== 第三方框架（OpenHarness 作为运行时依赖，按 docs/OHMO_SETUP.md 安装）=====
 OpenHarness/
@@ -26,6 +26,9 @@ env/
 *.swp
 .DS_Store
 Thumbs.db
+
+# ===== 知识检索索引（派生产物，build_index.py 生成；服务器可现场重建词法索引）=====
+backend/knowledge/index/
 
 # ===== 日志 =====
 *.log
