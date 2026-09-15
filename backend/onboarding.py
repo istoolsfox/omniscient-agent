@@ -53,29 +53,36 @@ def _save_state(user_home: Path, state: dict[str, Any]) -> None:
 
 
 def _write_user_md_section(user_home: Path, answers: dict[str, str]) -> None:
-    """把答案写进 user.md 标记段落（幂等，整体替换）。"""
+    """把答案写进 user.md 标记段落（幂等，整体替换）。
+
+    持沙箱锁：user.md 同时会被游戏画像同步（profile_sync）和 ohmo 运行时
+    读写，read-modify-write 必须互斥，否则整段更新会被并发写覆盖丢失。
+    """
     import re
 
+    from users import lock_home
+
     md_path = user_home / ".ohmo" / "user.md"
-    try:
-        base = md_path.read_text(encoding="utf-8")
-    except OSError:
-        base = ""
     section = "\n".join(
         [START, SECTION_TITLE]
         + [f"- {k}：{v}" for k, v in answers.items()]
         + [END]
     )
     pattern = re.compile(re.escape(START) + r"[\s\S]*?" + re.escape(END))
-    if pattern.search(base):
-        new = pattern.sub(section, base)
-    else:
-        stripped = base.rstrip("\n")
-        new = (stripped + "\n\n" if stripped else "") + section + "\n"
-    md_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = md_path.with_name(".user.md.tmp")
-    tmp.write_text(new, encoding="utf-8")
-    os.replace(tmp, md_path)
+    with lock_home(user_home):
+        try:
+            base = md_path.read_text(encoding="utf-8")
+        except OSError:
+            base = ""
+        if pattern.search(base):
+            new = pattern.sub(section, base)
+        else:
+            stripped = base.rstrip("\n")
+            new = (stripped + "\n\n" if stripped else "") + section + "\n"
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = md_path.with_name(".user.md.tmp")
+        tmp.write_text(new, encoding="utf-8")
+        os.replace(tmp, md_path)
 
 
 def _remember(user_id: str, answers: dict[str, str]) -> None:

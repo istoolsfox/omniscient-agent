@@ -87,3 +87,33 @@ ssh toolsfox-ohmo 'sudo journalctl -u ohmo-agent -f'
 - 服务器 cron 跑 `deploy/backup.sh`：`pg_dump` ohmo 库 + tar 用户沙箱 `~/.omniscient/users`，保留 14 天，目录 `~/omniscient-agent-backup/`。
 - Mac 端随时 `./deploy/pull_backup.sh` 拉回本机 `~/Backups/ohmo-agent/`（异地容灾）。
 - 恢复：库 `gunzip -c ohmo-db-*.sql.gz | psql "$DATABASE_URL"`；沙箱 `tar xzf users-sandbox-*.tar.gz -C ~/.omniscient`。
+
+## 🔐 安全运维（2026-09 审计后必做清单）
+
+### 1. 吊销并更换 DeepSeek key（backend/.env 已出库 git）
+`backend/.env` 曾经随 git 提交（历史里还有更早的硬编码 key）。文件本体已
+`git rm --cached` 移出跟踪，但**历史提交仍然带着旧 key**，必须当作已泄露处理：
+
+```bash
+# 1) DeepSeek 控制台吊销旧 key，生成新 key
+# 2) 本地 backend/.env 与服务器 backend/.env 都换成新 key
+ssh toolsfox-ohmo 'vi ~/omniscient-agent/backend/.env'
+./deploy/sync.sh   # 同步代码并重启（sync.sh 本来就不推 .env，服务器那份要手改）
+# 3) （可选，彻底清洗历史；会改写全部 commit hash，协作者需重新 clone）
+pip install git-filter-repo
+git filter-repo --path backend/.env --invert-paths
+git push --force --all
+```
+
+### 2. 收掉公网 8000 直连端口
+8000 端口此前对公网开放（ufw + 阿里云安全组），允许绕过 HTTPS 明文访问
+（token 走明文）。HTTPS 反代（nginx 443）才是正门：
+
+```bash
+ssh toolsfox-ohmo 'sudo ufw delete allow 8000/tcp'
+# 阿里云控制台 → 安全组 → 删除 8000 的入方向规则
+```
+
+### 3. 登录接口已切 POST
+token 不再走 URL query（旧 GET /v1/auth/login 仅兼容保留）。前端已切换，
+nginx 访问日志不会再出现 token。

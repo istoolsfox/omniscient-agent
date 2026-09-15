@@ -29,9 +29,9 @@ import sys
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
-from typing import Iterator
+from collections.abc import Iterator
 from secrets import token_urlsafe
 from hashlib import sha256
 
@@ -131,7 +131,7 @@ def _write_registry_unlocked(reg: dict) -> None:
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def _provision_home(home: Path, soul_text: str | None, user_text: str | None) -> None:
@@ -354,12 +354,17 @@ def user_env(user: User, base: dict | None = None) -> dict:
 
 
 @contextmanager
-def user_lock(user: User, *, blocking: bool = True) -> Iterator[None]:
-    """串行化同一用户的 ohmo/记忆写操作（跨进程文件锁）。"""
-    lock_path = user.home / ".lock"
+def lock_home(home: Path, *, blocking: bool = True) -> Iterator[None]:
+    """基于沙箱路径的跨进程文件锁（串行化该沙箱内所有写操作）。
+
+    这是唯一实现；users.user_lock / proactive / onboarding / profile_sync
+    都经由它加锁，杜绝旧版"每处自己实现一把锁"的重复与漂移。
+    """
+    lock_path = home / ".lock"
     if fcntl is None:
         yield
         return
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(lock_path, os.O_RDWR | os.O_CREAT)
     flags = fcntl.LOCK_EX if blocking else (fcntl.LOCK_EX | fcntl.LOCK_NB)
     try:
@@ -372,6 +377,37 @@ def user_lock(user: User, *, blocking: bool = True) -> Iterator[None]:
             os.close(fd)
 
 
+@contextmanager
+def user_lock(user: User, *, blocking: bool = True) -> Iterator[None]:
+    """串行化同一用户的 ohmo/记忆写操作（跨进程文件锁）。"""
+    with lock_home(user.home, blocking=blocking):
+        yield
+
+
+def tail_lines(path: Path, *, max_lines: int = 500, max_bytes: int = 262144) -> list[str]:
+    """只读文件末尾若干行（大文件友好）。
+
+    chat.jsonl / outbox.jsonl 会无限增长，旧版每次全量读取导致
+    调度轮询/history 随历史变慢；这里按块从尾部回扫 max_bytes 字节，
+    最多返回 max_lines 行（不足则全量）。
+    """
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return []
+    read_len = min(size, max_bytes)
+    try:
+        with path.open("rb") as fh:
+            if read_len < size:
+                fh.seek(-read_len, os.SEEK_END)
+                fh.readline()  # 丢弃半个首行
+            data = fh.read()
+    except OSError:
+        return []
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    return [ln for ln in lines[-max_lines:] if ln.strip()]
+
+
 # ---------- 会话日志（自主进化的原始输入）----------
 
 def append_session_log(user: User, role: str, content: str) -> None:
@@ -379,7 +415,7 @@ def append_session_log(user: User, role: str, content: str) -> None:
     if role not in ("user", "assistant"):
         raise ValueError(f"非法 role: {role!r}")
     line = {
-        "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "ts": datetime.now(UTC).isoformat(timespec="seconds"),
         "role": role,
         "content": content,
     }
@@ -390,18 +426,30 @@ def append_session_log(user: User, role: str, content: str) -> None:
             fh.write(json.dumps(line, ensure_ascii=False) + "\n")
 
 
-def read_session_log(user: User) -> list[dict]:
+def read_session_log(user: User, *, tail: int | None = None) -> list[dict]:
+    """读取会话日志 JSONL，返回解析后的记录（时间正序）。
+
+    tail=N 时只解析末尾 N 行（history 端点等"只要最近"的场景用，
+    避免 chat.jsonl 无限增长后每次全量读）；None = 全量
+    （evolution 需要按水位线索引全量，勿传 tail）。
+    """
     path = user.home / "sessions" / "chat.jsonl"
     if not path.exists():
         return []
+    if tail is not None and tail > 0:
+        raw_lines = tail_lines(path, max_lines=tail)
+    else:
+        try:
+            raw_lines = path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
     rows: list[dict] = []
-    with path.open(encoding="utf-8") as fh:
-        for raw in fh:
-            raw = raw.strip()
-            if not raw:
-                continue
-            try:
-                rows.append(json.loads(raw))
-            except json.JSONDecodeError:
-                continue
+    for raw in raw_lines:
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            rows.append(json.loads(raw))
+        except json.JSONDecodeError:
+            continue
     return rows

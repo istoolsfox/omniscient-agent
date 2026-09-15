@@ -55,23 +55,33 @@ def reverse_label(grid: str, timeout: float = 4.0) -> str:
 # ---------------- 存取（PG；DATABASE_URL 未配置时由端点层降级） ----------------
 
 def record(user_id: str, lat: float, lon: float, now: datetime | None = None) -> dict[str, Any]:
-    """记录一次位置上报（每网格每小时去重），返回 {grid, label}。"""
+    """记录一次位置上报（每网格每小时去重），返回 {grid, label}。
+
+    反地理编码的外部 HTTP 调用放在数据库连接之外——旧版在持有连接池
+    连接期间同步调 Nominatim（最长 4s），并发首报会耗尽 8 连接池。
+    """
     from conversations import pool
 
     now = now or datetime.now().astimezone()
     grid = coarse_grid(lat, lon)
-    label = ""
+
+    # 1) 查缓存（短连接，即用即还）
     with pool().connection() as conn:
         row = conn.execute("SELECT label FROM location_labels WHERE grid=%s", (grid,)).fetchone()
-        if row:
-            label = row["label"]
-        else:
-            label = reverse_label(grid)
+    if row:
+        label = row["label"]
+    else:
+        # 2) 缓存未命中 → 连接外做外部 HTTP，再回库写入
+        label = reverse_label(grid)
+        with pool().connection() as conn:
             conn.execute(
                 """INSERT INTO location_labels (grid, label) VALUES (%s, %s)
                    ON CONFLICT (grid) DO NOTHING""",
                 (grid, label),
             )
+
+    # 3) 落事件
+    with pool().connection() as conn:
         conn.execute(
             """INSERT INTO location_events (user_id, grid, label, local_date, local_hour)
                VALUES (%s, %s, %s, %s, %s)

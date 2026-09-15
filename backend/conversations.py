@@ -251,29 +251,6 @@ def update_summary(conv_id: str, summary: str) -> None:
         )
 
 
-def _openharness_importable() -> bool:
-    """OpenHarness 记忆系统是否可导入（内存目录即用户 sandbox home，无则降级）。"""
-    try:
-        import openharness.memory as _m  # noqa: F401
-        return True
-    except Exception:
-        return False
-
-
-def _memory_has_fact(cwd, title: str) -> bool:
-    """该用户记忆桶里是否已存在同名记忆文件（用于判断是否真新增）。"""
-    try:
-        from openharness.memory import scan_memory_files  # noqa: PLC0415
-        for h in scan_memory_files(
-            cwd, max_files=200, include_disabled=True, include_expired=True
-        ):
-            if h.title == title:
-                return True
-        return False
-    except Exception:
-        return False
-
-
 def _suspicious_fact(fact: str) -> bool:
     """判断一条"事实"是否疑似注入/破坏性内容（防记忆投毒 M2）。
 
@@ -301,12 +278,13 @@ def _suspicious_fact(fact: str) -> bool:
 
 
 def remember_facts(user_id: str, facts: list[str]) -> list[str]:
-    """把沉淀出的稳定事实写入 OpenHarness 分层记忆（memory_type='user'）。
+    """把沉淀出的稳定事实写入用户长期记忆（memory_type='user'）。
 
-    按《记忆系统设计方案》的"唯一写入者"原则，这些事实作为候选进入工作层/核心层
-    记忆文件（add_memory_entry 自带签名去重，重复条目不重复建）。
-    若 OpenHarness 不可导入（如测试环境），降级写入 PG pending_facts 表。
+    统一走 adapters.memory_store（<home>/.ohmo/memory，与聊天 runtime、
+    evolution 提炼、proactive 记忆回调同一真相源）——旧版写 OpenHarness
+    数据目录的 cwd 哈希桶，聊天上下文根本读不到，"越聊越懂你"断链。
 
+    ohmo 记忆组件不可用时降级写入 PG pending_facts 表。
     返回实际新增条数。
     """
     added: list[str] = []
@@ -323,36 +301,29 @@ def remember_facts(user_id: str, facts: list[str]) -> list[str]:
     except Exception:
         user = None
 
-    # 优先：OpenHarness 分层记忆（用户 sandbox home 下创建 memory/ 目录）
-    if user is not None and _openharness_importable():
+    if user is not None:
         try:
-            from openharness.memory import add_memory_entry, get_project_memory_dir  # noqa: PLC0415
-            mem_dir = get_project_memory_dir(user.home)
+            from adapters.factory import get_memory_store  # noqa: PLC0415
+            from core.ports import MemoryUnavailable  # noqa: PLC0415
+
+            store = get_memory_store()
             for fact in facts:
                 title = (fact[:18] + "…") if len(fact) > 18 else fact
                 try:
-                    # 先探测是否已存在同内容记忆（add_memory_entry 重复时返回旧路径，
-                    # 我们据此判断是否"新增"而非命中去重）
-                    already = _memory_has_fact(user.home, title)
-                    path = add_memory_entry(
-                        str(user.home),
-                        title,
-                        fact,
-                        memory_type="user",     # 关于用户的稳定事实
-                        description="从对话沉淀的稳定事实",
-                        tags=("sediment", "conversation"),
-                    )
-                except ValueError:
-                    continue  # 签名/重复或团队记忆例外，跳过
-                if path is not None and not already:
-                    added.append(fact)
+                    if store.add(user.home, title, fact):
+                        added.append(fact)
+                except MemoryUnavailable:
+                    raise  # 后端不可用 → 交给外层统一降级 PG，事实不丢
+                except Exception as exc:
+                    print(f"[sediment] 单条记忆写入失败（{title[:12]}…）: {exc}")
             if added:
-                print(f"[sediment] 新增分层记忆 {len(added)} 条 → {mem_dir}")
+                print(f"[sediment] 新增分层记忆 {len(added)} 条 → {user.home / '.ohmo' / 'memory'}")
             return added
         except Exception as exc:
-            print(f"[sediment] 分层记忆写入失败，降级 PG: {exc}")
+            # MemoryUnavailable 等：降级 PG，事实不丢
+            print(f"[sediment] 记忆写入不可用，降级 PG pending_facts: {exc}")
 
-    # 降级：PG pending_facts 表（无 OpenHarness 环境的兜底）
+    # 降级：PG pending_facts 表（无用户沙箱 / 无 ohmo 记忆组件时的兜底）
     with pool().connection() as conn:
         conn.execute(
             """CREATE TABLE IF NOT EXISTS pending_facts (
@@ -382,6 +353,17 @@ def should_sediment(conv_id: str, every_n_user_msgs: int | None = None) -> bool:
 
 # ---------------- 会话搜索（pg_trgm 模糊检索） ----------------
 
+def _escape_like(query: str) -> str:
+    """转义 LIKE/ILIKE 通配符（% _ \），让用户搜索词按字面匹配。
+
+    旧版直接拼 %query%：用户搜 "100%" 会变成"100+任意串"，语义错乱
+    （非注入——参数化已保证——但搜索结果不可预期）。
+    """
+    return (query.replace("\\", "\\\\")
+                 .replace("%", "\\%")
+                 .replace("_", "\\_"))
+
+
 def search_conversations(user_id: str, query: str, limit: int = 20) -> list[dict[str, Any]]:
     """按关键词在会话标题与消息内容里做模糊检索，附相似度排序。
 
@@ -392,7 +374,7 @@ def search_conversations(user_id: str, query: str, limit: int = 20) -> list[dict
     if not query:
         return []
     limit = max(1, min(limit, 50))
-    like = f"%{query}%"
+    like = f"%{_escape_like(query)}%"
     with pool().connection() as conn:
         try:
             rows = conn.execute(
@@ -444,7 +426,7 @@ def search_conversations(user_id: str, query: str, limit: int = 20) -> list[dict
 
 def _first_match_snippet(conv_id: str, user_id: str, query: str) -> str | None:
     """取该会话中第一条命中关键词的消息作为上下文片段（截前 120 字）。"""
-    like = f"%{query}%"
+    like = f"%{_escape_like(query)}%"
     with pool().connection() as conn:
         row = conn.execute(
             """SELECT content FROM messages

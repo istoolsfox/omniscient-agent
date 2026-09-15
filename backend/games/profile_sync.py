@@ -81,31 +81,39 @@ def build_section(data: dict[str, Any]) -> str | None:
 
 
 def sync_game_profile(user_home: Path) -> bool:
-    """分析该用户全部游戏数据并更新 user.md 标记段落。返回是否有变更。"""
+    """分析该用户全部游戏数据并更新 user.md 标记段落。返回是否有变更。
+
+    持沙箱锁：与 onboarding 写 user.md、ohmo 运行时读 user.md 互斥
+    （read-modify-write 不加锁会被并发更新覆盖丢段落）。
+    """
     try:
+        from users import lock_home
+
         data = analyze_user(user_home)
         section = build_section(data)
         md_path = user_home / ".ohmo" / "user.md"
-        try:
-            base = md_path.read_text(encoding="utf-8")
-        except OSError:
-            base = ""
 
-        if section is None:
-            new = _SECTION_RE.sub("", base).rstrip("\n")
-            new = new + "\n" if new else new
-        elif _SECTION_RE.search(base):
-            new = _SECTION_RE.sub(section, base)
-        else:
-            base_stripped = base.rstrip("\n")
-            new = (base_stripped + "\n\n" if base_stripped else "") + section + "\n"
+        with lock_home(user_home):
+            try:
+                base = md_path.read_text(encoding="utf-8")
+            except OSError:
+                base = ""
 
-        if new == base:
-            return False
-        md_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = md_path.with_name(".user.md.tmp")
-        tmp.write_text(new, encoding="utf-8")
-        os.replace(tmp, md_path)
-        return True
+            if section is None:
+                new = _SECTION_RE.sub("", base).rstrip("\n")
+                new = new + "\n" if new else new
+            elif _SECTION_RE.search(base):
+                new = _SECTION_RE.sub(section, base)
+            else:
+                base_stripped = base.rstrip("\n")
+                new = (base_stripped + "\n\n" if base_stripped else "") + section + "\n"
+
+            if new == base:
+                return False
+            md_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = md_path.with_name(".user.md.tmp")
+            tmp.write_text(new, encoding="utf-8")
+            os.replace(tmp, md_path)
+            return True
     except Exception:
         return False  # 画像是增益，失败静默
