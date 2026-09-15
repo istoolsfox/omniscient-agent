@@ -21,7 +21,8 @@ _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)  # backend/
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
-os.environ.setdefault("KNOWLEDGE_MIN_SCORE", "0")  # 评测看完整排序，不在检索器里截断
+os.environ.setdefault("KNOWLEDGE_MIN_SCORE", "-1")  # 评测看完整排序（dense 余弦可为负），不在检索器里截断
+os.environ.pop("KNOWLEDGE_TOP_K", None)  # --topk 是唯一真相：别让环境变量悄悄盖掉命令行
 
 # (用户话术, 期望学科集合——top-k 内出现任一即算命中)
 CASES = [

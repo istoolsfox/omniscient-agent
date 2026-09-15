@@ -30,9 +30,18 @@ class MultiUserServiceTestCase(unittest.TestCase):
         os.environ["DEEPSEEK_API_KEY"] = "sk-test"
         # 决策 API 不可达 → 自动降级为立即回复
         os.environ["DEEPSEEK_BASE_URL"] = "http://127.0.0.1:1"
+        # 聊天成功路径会后台更新情绪（LLM 调用）：自带 stub，不依赖别的
+        # 测试文件泄漏的 patch（还原纪律见 docs/CODE_PRINCIPLES.md §六）
+        import mood as _mood
+
+        cls._orig_update_async = _mood.update_async
+        _mood.update_async = lambda *a, **k: None
 
     @classmethod
     def tearDownClass(cls) -> None:
+        import mood as _mood
+
+        _mood.update_async = cls._orig_update_async
         cls.tmp.cleanup()
 
     def test_chat_isolated_per_user(self) -> None:
@@ -85,11 +94,12 @@ class MultiUserServiceTestCase(unittest.TestCase):
     def test_pending_cap_no_nameerror(self) -> None:
         """回归：倾诉模式第二条消息起 pending 非空，_cap_pending 必须正常工作
         （曾是 @staticmethod 却引用 self，一调用就 NameError → 聊天接口 502）。"""
+        import multi_user as mu
         from multi_user import MultiUserChatService
 
         svc = MultiUserChatService(api_key="sk-test")
-        capped = svc._cap_pending(list(range(svc.MAX_PENDING + 5)))
-        self.assertEqual(len(capped), svc.MAX_PENDING)
+        capped = svc._cap_pending(list(range(mu.MAX_PENDING + 5)))
+        self.assertEqual(len(capped), mu.MAX_PENDING)
         self.assertEqual(capped[0], 5)
 
     def test_rate_limiter_raises_after_burst(self) -> None:
@@ -114,7 +124,8 @@ class MultiUserServiceTestCase(unittest.TestCase):
 
         svc = MultiUserChatService(api_key="sk-test")
         for i in range(svc.MAX_SESSIONS + 10):
-            svc._session(f"u{i}")
+            with svc._session(f"u{i}"):
+                pass
         self.assertLessEqual(len(svc._sessions), svc.MAX_SESSIONS)
         # 最近使用的会话仍在
         self.assertIn(f"u{svc.MAX_SESSIONS + 9}", svc._sessions)

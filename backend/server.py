@@ -48,6 +48,7 @@ try:
 except ImportError:
     FastAPI = None  # type: ignore[assignment]
 
+from core import crisis as crisis_mod  # noqa: E402
 from core.ratelimit import SlidingWindowRateLimiter  # noqa: E402
 from evolution import run_evolution_cycle  # noqa: E402
 from multi_user import MultiUserChatService, RateLimitedError  # noqa: E402
@@ -76,6 +77,21 @@ def _host_of(header_value: str) -> str:
     if v.count(":") == 1:
         return v.rsplit(":", 1)[0]
     return v
+
+
+def _client_ip(request: Request) -> str:
+    """限流用的客户端来源 IP。
+
+    生产走 nginx 反代，直连地址恒为 127.0.0.1——此时信任 nginx 写入的
+    X-Real-IP（部署模板已配置）。仅在本机回环地址上采信该头：直连 8000
+    的攻击者伪造不了"自己的 TCP 源地址是回环"，限流无法被头伪造绕过。
+    """
+    host = request.client.host if request.client else "unknown"
+    if host in {"127.0.0.1", "::1"}:
+        real = (request.headers.get("x-real-ip") or "").strip()
+        if real:
+            return real
+    return host
 
 
 def _resolve_user_id(request: Request) -> str | None:
@@ -201,6 +217,14 @@ class SpeakReq(BaseModel):
     text: str = Field(..., min_length=1, max_length=2000)
 
 
+class KnowledgeWeightsReq(BaseModel):
+    """知识域权重设置：auto=True（AI 自适应）时服务端拒收手动 values。"""
+
+    auto: bool | None = None
+    values: dict[str, float] | None = Field(default=None,
+                                            description="学科 → 0~1 权重；仅 auto=False 时可改")
+
+
 app: FastAPI | None = None
 service: MultiUserChatService | None = None
 
@@ -233,11 +257,16 @@ def build_app() -> FastAPI:
     app = FastAPI(title="个人全知Agent", version="0.4.0", lifespan=_lifespan)
     service = MultiUserChatService()
 
-    # 成本/暴力猜测护栏：主对话每用户限流 + 登录每 IP 限流
+    # 成本/暴力猜测护栏：主对话每用户限流 + 登录每 IP 限流 +
+    # 高频外呼端点独立限流（游戏日志落盘 / 位置反地理编码）
     chat_limiter = SlidingWindowRateLimiter(
         int(getenv("CHAT_RATE_LIMIT_PER_MIN", "30")), 60.0
     )
     login_limiter = SlidingWindowRateLimiter(int(getenv("LOGIN_RATE_LIMIT_PER_MIN", "10")), 60.0)
+    # 危机消息专用高配额桶：正常倾诉节奏绝碰不到，但脚本借危机词刷接口仍被拦
+    crisis_limiter = SlidingWindowRateLimiter(int(getenv("CRISIS_RATE_LIMIT_PER_MIN", "60")), 60.0)
+    game_log_limiter = SlidingWindowRateLimiter(int(getenv("GAME_LOG_RATE_LIMIT_PER_MIN", "60")), 60.0)
+    location_limiter = SlidingWindowRateLimiter(int(getenv("LOCATION_RATE_LIMIT_PER_MIN", "10")), 60.0)
 
     # 沉淀触发器（业务流程在 services/sediment.py，这里只挂接）
     sediment = SedimentScheduler(SedimentService())
@@ -266,18 +295,23 @@ def build_app() -> FastAPI:
             raise HTTPException(status_code=401, detail="用户名或 token 无效")
         return {"user_id": u.user_id, "display_name": u.display_name, "is_staff": u.is_staff}
 
+    def _login_guard(request: Request) -> None:
+        """GET/POST 共用同一每 IP 限流桶：GET 兼容端点不能成为爆破后门。"""
+        allowed, retry_after = login_limiter.hit(_client_ip(request))
+        if not allowed:
+            raise HTTPException(status_code=429, detail=f"尝试过于频繁，请 {max(1, int(retry_after))} 秒后再试")
+
     @app.post("/v1/auth/login")
     def login_post(payload: LoginRequest, request: Request) -> dict[str, Any]:
         """登录探测（推荐）：token 走 JSON body，不进 URL/访问日志。"""
-        client_ip = request.client.host if request.client else "unknown"
-        allowed, retry_after = login_limiter.hit(client_ip)
-        if not allowed:
-            raise HTTPException(status_code=429, detail=f"尝试过于频繁，请 {max(1, int(retry_after))} 秒后再试")
+        _login_guard(request)
         return _login(payload.username, payload.token)
 
     @app.get("/v1/auth/login")
-    def login_probe(username: str = "", token: str = "") -> dict[str, Any]:
+    def login_probe(username: str = "", token: str = "", request: Request = None) -> dict[str, Any]:
         """兼容旧前端的 GET 登录。注意：token 会进访问日志，尽快切 POST。"""
+        if request is not None:  # 直调（非 HTTP）时不设防，HTTP 路径恒注入
+            _login_guard(request)
         return _login(username, token)
 
     @app.get("/health")
@@ -458,6 +492,17 @@ def build_app() -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
+        # 限流先于一切副作用（不建会话行、不写库）；危机消息走高配额桶——
+        # 情绪激动连发求助绝不被普通限流挡住，但也绝不是无限流量
+        crisis_hit = crisis_mod.detect(payload.message)
+        limiter = crisis_limiter if crisis_mod.is_high(crisis_hit) else chat_limiter
+        allowed, retry_after = limiter.hit(user.user_id)
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail=f"消息发得太快啦，歇 {max(1, int(retry_after))} 秒再说",
+            )
+
         # --- PostgreSQL 会话绑定（可选：DATABASE_URL 未配置时退化为原行为）---
         conv_info: dict[str, Any] | None = None
         if conversations_enabled():
@@ -479,13 +524,6 @@ def build_app() -> FastAPI:
 
         # 自动标题候选（首条用户消息）
         title_candidate = payload.message.strip().replace("\n", " ")[:20]
-
-        allowed, retry_after = chat_limiter.hit(user.user_id)
-        if not allowed:
-            raise HTTPException(
-                status_code=429,
-                detail=f"消息发得太快啦，歇 {max(1, int(retry_after))} 秒再说",
-            )
 
         try:
             result = service.chat(user, payload.message)
@@ -519,6 +557,10 @@ def build_app() -> FastAPI:
                 print(f"[warn] 会话落库失败: {exc}")
         return result
 
+    # 进化端点冷却：同用户 60s 一次——并发两次会双份烧 LLM 账单且互写 pending 文件
+    _evo_last: dict[str, float] = {}
+    _evo_cooldown = 60.0
+
     @app.post("/v1/evolution/{user_id}")
     def evolution_endpoint(user_id: str, _: None = Depends(_auth)) -> dict[str, Any]:
         try:
@@ -527,6 +569,11 @@ def build_app() -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+        now = time.monotonic()
+        last = _evo_last.get(user_id)
+        if last is not None and now - last < _evo_cooldown:
+            raise HTTPException(status_code=429, detail="进化刚跑过，歇一会再来")
+        _evo_last[user_id] = now
         try:
             return run_evolution_cycle(user)
         except Exception:
@@ -660,7 +707,13 @@ def build_app() -> FastAPI:
 
             sync_game_profile(user.home)  # 画像反哺（失败静默）
             record = game.last_match_record()
-            if record:
+            # 终局洞察与通用洞察共用 60s 冷却：约 6 个请求才能换一次 LLM 调用，
+            # 防脚本"开局即终局"循环刷 DeepSeek 账单
+            key = (user.user_id, "rps")
+            now = time.monotonic()
+            last = _insight_last.get(key)
+            if record and (last is None or now - last >= _insight_cooldown):
+                _insight_last[key] = now
                 threading.Thread(target=_insight_job, args=(user, record), daemon=True).start()
         return result
 
@@ -681,6 +734,10 @@ def build_app() -> FastAPI:
             validate(payload.game, payload.type, payload.data)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+        # jsonl 只增不轮转：不限流的话单用户脚本就能刷爆磁盘
+        allowed, retry_after = game_log_limiter.hit(user.user_id)
+        if not allowed:
+            raise HTTPException(status_code=429, detail=f"记录太快啦，歇 {max(1, int(retry_after))} 秒")
         record = append_event(user.home, payload.game, payload.type, payload.data)
         if payload.type == "end":
             # 游戏画像反哺：终局即把行为分析同步进 user.md（毫秒级，失败静默），
@@ -924,6 +981,49 @@ def build_app() -> FastAPI:
             "today": daily_mood.today_entry(user.user_id),
         }
 
+    # ---------- 知识域权重（可插拔学科 · 手动/自适应两种模式） ----------
+
+    def _weights_user(user_id: str):
+        try:
+            return get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.get("/v1/knowledge/{user_id}/weights")
+    def knowledge_weights_get(user_id: str, _: None = Depends(_auth)) -> dict[str, Any]:
+        """当前权重 + 学科清单（设置面板渲染用）。知识检索关闭时 503。"""
+        from adapters.factory import get_knowledge_retriever
+        import domain_weights as dw
+
+        if get_knowledge_retriever() is None:
+            raise HTTPException(status_code=503, detail="知识检索未启用")
+        user = _weights_user(user_id)
+        prefs = dw.load(user.home)
+        return {
+            "auto": prefs.auto,
+            "values": prefs.values,
+            "domains": [{"key": d, "label": dw.label_of(d)} for d in dw.discover_domains()],
+        }
+
+    @app.put("/v1/knowledge/{user_id}/weights")
+    def knowledge_weights_put(user_id: str, payload: KnowledgeWeightsReq,
+                              _: None = Depends(_auth)) -> dict[str, Any]:
+        """设置权重 / 切换模式。auto 模式下手动 values 一律 400（前端也已禁用，
+        服务端再拦一道——"勾选 AI 时用户不能自己调整"是硬约束）。"""
+        from adapters.factory import get_knowledge_retriever
+        import domain_weights as dw
+
+        if get_knowledge_retriever() is None:
+            raise HTTPException(status_code=503, detail="知识检索未启用")
+        user = _weights_user(user_id)
+        prefs = dw.load(user.home)
+        if payload.values is not None and prefs.auto and payload.auto is not False:
+            raise HTTPException(status_code=400, detail="现在是 AI 自适应模式，取消勾选后才能手动调整")
+        prefs = dw.update(user.home, auto=payload.auto, values=payload.values)
+        return {"ok": True, "auto": prefs.auto, "values": prefs.values}
+
     # ---------- 语音（ASR 输入 + TTS 朗读；OpenAI 兼容音频接口，未配置 503） ----------
 
     _AUDIO_EXT = {
@@ -961,6 +1061,12 @@ def build_app() -> FastAPI:
         allowed, retry_after = chat_limiter.hit(user_id)
         if not allowed:
             raise HTTPException(status_code=429, detail=f"操作太频繁，歇 {max(1, int(retry_after))} 秒")
+        # 读 body 前先看 Content-Length：整读进内存之后再校验就晚了
+        # （1.6GB 内存的服务器，一个超大请求体就足以打挂全站）。
+        # 阈值与 voice.MAX_AUDIO_BYTES 一致：过预检的就不会再被二次拒成 400
+        content_length = request.headers.get("content-length") or ""
+        if content_length.isdigit() and int(content_length) > voice.MAX_AUDIO_BYTES:
+            raise HTTPException(status_code=413, detail="录音太大（超过 15MB），请说短一点")
         body = await request.body()
         if not body:
             raise HTTPException(status_code=400, detail="没有收到录音")
@@ -1022,6 +1128,11 @@ def build_app() -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc))
         if not conversations_enabled():
             raise HTTPException(status_code=503, detail="位置感知未启用（未配置 DATABASE_URL）")
+        # 缓存未命中的网格会触发对外部 Nominatim 的反地理编码请求：
+        # 高频刷接口 = 烧线程池 + 违反 Nominatim 配额导致服务器 IP 被封
+        allowed, retry_after = location_limiter.hit(user.user_id)
+        if not allowed:
+            raise HTTPException(status_code=429, detail=f"上报太频繁，歇 {max(1, int(retry_after))} 秒")
         import locations
 
         try:

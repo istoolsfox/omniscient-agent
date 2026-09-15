@@ -692,6 +692,29 @@ textarea::placeholder { color: var(--text-3); }
   font-size: 11.5px; padding: 4px 9px; border-radius: 8px; cursor: pointer; white-space: nowrap;
 }
 .mem-ev .done:hover { color: var(--text); }
+
+/* ---------- 知识域权重（可插拔学科 · 手动/自适应） ---------- */
+.kn-list { overflow-y: auto; display: flex; flex-direction: column; gap: 10px; margin-bottom: 4px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.kn-row { display: grid; grid-template-columns: 84px 1fr 40px; align-items: center; gap: 10px; }
+.kn-row .kn-name { font-size: 13px; font-weight: 600; }
+.kn-row .kn-val { font-size: 12px; color: var(--text-2); text-align: right; font-variant-numeric: tabular-nums; }
+.kn-row input[type="range"] { width: 100%; accent-color: var(--acc-a, #7874fa); height: 22px; }
+.kn-list.locked .kn-row { opacity: .45; }
+.kn-list.locked .kn-row input[type="range"] { pointer-events: none; }
+.kn-auto {
+  display: flex; align-items: center; gap: 8px; margin: 14px 0 4px; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--panel-in);
+  font-size: 12.5px; color: var(--text-2); cursor: pointer; user-select: none;
+}
+.kn-auto input { accent-color: var(--acc-a, #7874fa); width: 15px; height: 15px; }
+.kn-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; }
+.kn-hint { font-size: 11.5px; color: var(--text-3); }
+.kn-save {
+  padding: 8px 18px; border-radius: 11px; border: none; cursor: pointer; color: #fff; font-size: 13px;
+  background: linear-gradient(135deg, var(--acc-a), var(--acc-b));
+}
+.kn-save:disabled { opacity: .5; cursor: default; }
+
 .mood-card {
   width: min(400px, calc(100vw - 40px));
   background: var(--panel-solid); border: 1px solid var(--line); border-radius: 20px;
@@ -800,6 +823,9 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
     </button>
     <button class="icon-btn" id="geoBtn" aria-label="位置感知" title="位置感知（默认关闭 · 只存约1公里网格 · 可一键清除）">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-6.8-5.4-6.8-10.2a6.8 6.8 0 1 1 13.6 0C18.8 15.6 12 21 12 21z"/><circle cx="12" cy="10.6" r="2.4"/></svg>
+    </button>
+    <button class="icon-btn" id="knBtn" aria-label="知识侧重" title="知识侧重 · 各领域参考度可调，也可交给 ohmo 随对话自适应">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h13M21 17h-1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="19" cy="17" r="2"/></svg>
     </button>
     <button class="icon-btn" id="memBtn" aria-label="ohmo 的记忆" title="ohmo 记得你什么 · 可删除、可纠正">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6.5C10.4 4.9 8.2 4 5.5 4H3v14h3c2.5 0 4.6.8 6 2.2 1.4-1.4 3.5-2.2 6-2.2h3V4h-2.5c-2.7 0-4.9.9-6.5 2.5z"/><path d="M12 6.5V20"/></svg>
@@ -1290,12 +1316,16 @@ function failBubble(msg, original) {  const row = document.createElement("div");
 
 /* ---------- 主动性关怀轮询 ---------- */
 const PROACTIVE_MS = 12000;
-async function pollProactive(init = false) {
-  if (!USER || proactiveOffset == null && !init) return;
+async function pollProactive() {
+  if (!USER) return;
+  // 首次同步只对齐偏移不回放历史；失败下一轮自然重试，
+  // 不再"一次失败 = 轮询永久禁用直到刷新页面"
+  const firstSync = proactiveOffset == null;
   try {
-    const res = await api(`/v1/proactive/${USER.user_id}?since=${proactiveOffset ?? 0}`);
+    const res = await api(`/v1/proactive/${USER.user_id}?since=${firstSync ? 0 : proactiveOffset}`);
+    if (firstSync) { proactiveOffset = res.offset; return; }
     proactiveOffset = res.offset;
-    if (!init) for (const m of res.messages) {
+    for (const m of res.messages) {
       setStatus("", "在线"); setListening(0);
       const row = addMsg("ai", m.content, new Date(m.ts).getTime(), "proactive");
       const tag = document.createElement("div");
@@ -1852,13 +1882,13 @@ function initGomoku(body) {
     aiTimer = setTimeout(aiMove, 350 + Math.random() * 450);
   }
   function undo() {
-    // 悔棋 = 撤销最近一组「AI 一步 + 用户一步」，仅在轮到用户且对局未结束时允许
+    // 悔棋 = 撤销最近一组「AI 一步 + 用户一步」，仅在轮到用户且对局未结束时允许。
+    // 轮到用户时 history 末尾必然是 [..., user, ai]，弹两枚正好一组。
     if (over || !userTurn || history.length < 2) return;
-    let popped = 0;
-    while (history.length && popped < 2) {
+    for (let i = 0; i < 2 && history.length; i++) {
       const last = history.pop();
       board[last.y * N + last.x] = 0;
-      if (last.side === "user") { thinkTimes.pop(); popped++; }
+      if (last.side === "user") thinkTimes.pop();
     }
     undoCount++;
     glog("gomoku", "event", { undo: true, undo_count: undoCount });
@@ -2696,6 +2726,85 @@ async function openMemoryPanel() {
 }
 $("#memBtn").addEventListener("click", openMemoryPanel);
 
+/* ---------- 知识域权重（滑杆在上；勾选框在下方，勾选 = 交给 AI，滑杆锁死） ---------- */
+async function openWeightsPanel() {
+  if (!USER) return;
+  removeEl(document.querySelector(".kn-mask"));
+  const mask = document.createElement("div");
+  mask.className = "ob-mask kn-mask";
+  mask.innerHTML = `
+    <div class="mem-card">
+      <div class="mem-head">
+        <b>知识侧重</b>
+        <button class="mem-x" aria-label="关闭">✕</button>
+      </div>
+      <p class="mem-sub">ohmo 聊天时会参考这些领域的知识。数值越高越常被引用，调到 0 就完全不参考；也可以勾选下面的自适应，让他随你们的对话自己调整。</p>
+      <div class="kn-list" id="knList"><div class="mem-empty">加载中…</div></div>
+      <label class="kn-auto">
+        <input type="checkbox" id="knAuto">
+        让 ohmo 自己调整（随对话自适应；勾选后不可手动调）
+      </label>
+      <div class="kn-foot">
+        <span class="kn-hint" id="knHint"></span>
+        <button class="kn-save" id="knSave">保存</button>
+      </div>
+    </div>`;
+  document.body.appendChild(mask);
+  mask.addEventListener("click", (e) => { if (e.target === mask) mask.remove(); });
+  mask.querySelector(".mem-x").addEventListener("click", () => mask.remove());
+
+  const listEl = mask.querySelector("#knList");
+  const autoEl = mask.querySelector("#knAuto");
+  const hintEl = mask.querySelector("#knHint");
+  const saveBtn = mask.querySelector("#knSave");
+  const values = {};  // key -> 当前滑杆值
+
+  const applyLock = () => {
+    listEl.classList.toggle("locked", autoEl.checked);
+    hintEl.textContent = autoEl.checked ? "自适应中 · 数值会随对话慢慢变化" : "";
+  };
+  const render = (data) => {
+    listEl.innerHTML = (data.domains || []).map((d) => `
+      <div class="kn-row" data-k="${esc(d.key)}">
+        <span class="kn-name">${esc(d.label)}</span>
+        <input type="range" min="0" max="1" step="0.05" value="${(data.values?.[d.key] ?? 0.5).toFixed(2)}"
+          aria-label="${esc(d.label)} 参考度">
+        <span class="kn-val">${(data.values?.[d.key] ?? 0.5).toFixed(2)}</span>
+      </div>`).join("");
+    listEl.querySelectorAll(".kn-row").forEach((row) => {
+      const key = row.dataset.k, slider = row.querySelector("input"), val = row.querySelector(".kn-val");
+      values[key] = parseFloat(slider.value);
+      slider.addEventListener("input", () => { values[key] = parseFloat(slider.value); val.textContent = values[key].toFixed(2); });
+    });
+    autoEl.checked = !!data.auto;
+    applyLock();
+  };
+
+  try {
+    render(await api(`/v1/knowledge/${USER.user_id}/weights`));
+  } catch (e) {
+    listEl.innerHTML = `<div class="mem-empty">加载失败：${esc(e.message)}</div>`;
+    return;
+  }
+  autoEl.addEventListener("change", applyLock);
+  saveBtn.addEventListener("click", async () => {
+    saveBtn.disabled = true;
+    try {
+      // 自适应模式下不携带 values（服务端对"勾选 AI 还手动改数值"硬拒绝）
+      const payload = autoEl.checked ? { auto: true } : { auto: false, values };
+      await api(`/v1/knowledge/${USER.user_id}/weights`, {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      });
+      mask.remove();
+    } catch (e) {
+      showErr(`保存失败：${e.message}`);
+      saveBtn.disabled = false;
+    }
+  });
+}
+$("#knBtn").addEventListener("click", openWeightsPanel);
+
 /* ---------- 每日心情报到（一键 + 14 天曲线） ---------- */
 const MOOD_OPTS = [
   { key: "great", emoji: "😄", label: "开心" },
@@ -2838,7 +2947,7 @@ $("#moodBtn").addEventListener("click", openMoodPanel);
         }
         if (d.messages.length) { scrollDown(true); setStatus("", "在线"); convRefresh(); }
         else emptyState();
-        await pollProactive(true);
+        await pollProactive(); // 首次同步只对齐偏移
         setStatus("", "在线");
         input.focus();
         const gm = new URLSearchParams(location.search).get("game");
@@ -2856,7 +2965,7 @@ $("#moodBtn").addEventListener("click", openMoodPanel);
     } else {
       emptyState();
     }
-    await pollProactive(true); // 同步偏移，不渲染历史主动消息
+    await pollProactive(); // 首次同步只对齐偏移 // 同步偏移，不渲染历史主动消息
     setStatus("", hist.messages.length ? "在线" : "在线 · 和他打个招呼吧");
   } catch (e) {
     if (String(e.message) === "unauthorized") return;  // 已回登录页

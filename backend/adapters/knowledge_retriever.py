@@ -33,12 +33,12 @@ import time
 from pathlib import Path
 from typing import Any
 
-from config import getenv
+from config import getenv, knowledge_root
 from core.ports import KnowledgeHit
 
 logger = logging.getLogger(__name__)
 
-KNOWLEDGE_DIR = Path(__file__).resolve().parent.parent / "knowledge"
+KNOWLEDGE_DIR = knowledge_root()
 INDEX_DIR = KNOWLEDGE_DIR / "index"
 
 # 语料范围：全部 Markdown；MANUAL.md 走常驻注入，不进检索库。
@@ -95,7 +95,8 @@ def chunk_markdown(text: str) -> list[tuple[str, str]]:
 
 
 def _strip_frontmatter(text: str) -> str:
-    if text.startswith("---"):
+    lines = text.splitlines()
+    if lines and lines[0].strip() == "---":  # 首行恰为分隔符才算 frontmatter（"---" 水平线不算）
         parts = text.split("---", 2)
         if len(parts) == 3:
             return parts[2].lstrip("\n")
@@ -203,6 +204,24 @@ class OpenAICompatEmbedder:
         return [x / norm for x in vec]
 
 
+def _env_int(name: str, default: int) -> int:
+    raw = getenv(name, "").strip()
+    try:
+        return int(raw) if raw else default
+    except ValueError:
+        logger.warning("环境变量 %s=%r 不是整数，使用默认 %d", name, raw, default)
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = getenv(name, "").strip()
+    try:
+        return float(raw) if raw else default
+    except ValueError:
+        logger.warning("环境变量 %s=%r 不是数字，使用默认 %s", name, raw, default)
+        return default
+
+
 def make_embedder() -> tuple[Any, str]:
     """按配置产出 (embedder, 模式)。模式：semantic / lexical。
 
@@ -214,8 +233,8 @@ def make_embedder() -> tuple[Any, str]:
     api_key = getenv("EMBEDDING_API_KEY")
     model = getenv("EMBEDDING_MODEL")
     if mode in ("auto", "semantic") and base_url and api_key and model:
-        dim = int(getenv("EMBEDDING_DIM", "0") or 0)
-        timeout = float(getenv("EMBEDDING_TIMEOUT", "15") or 15)
+        dim = _env_int("EMBEDDING_DIM", 0)
+        timeout = _env_float("EMBEDDING_TIMEOUT", 15.0)
         embedder: Any = OpenAICompatEmbedder(base_url, api_key, model, dim, timeout)
         return embedder, "semantic"
     if mode == "semantic":
@@ -227,10 +246,11 @@ def make_embedder() -> tuple[Any, str]:
 # 索引
 # ---------------------------------------------------------------------------
 
-def corpus_hash(corpus: list[tuple[Path, str]]) -> str:
+def corpus_hash(corpus: list[tuple[Path, str]], root: Path) -> str:
+    """语料指纹：用相对路径而非文件名——目录改名（保序）也要让索引失效。"""
     h = hashlib.sha256()
     for path, text in corpus:
-        h.update(path.name.encode())
+        h.update(path.relative_to(root).as_posix().encode())
         h.update(hashlib.sha256(text.encode()).digest())
     return h.hexdigest()[:16]
 
@@ -273,12 +293,14 @@ def build_index(knowledge_dir: Path, embedder: Any, out_path: Path,
         "provider": embedder.name,
         "mode": "dense" if dense else "sparse",
         "dim": getattr(embedder, "dim", 0) or 0,
-        "corpus_hash": corpus_hash(corpus),
+        "corpus_hash": corpus_hash(corpus, knowledge_dir),
         "built_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "chunks": entries,
     }
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out_path.with_suffix(".tmp")
+    import os
+
+    tmp = out_path.with_name(f"{out_path.name}.{os.getpid()}.tmp")  # 唯一临时名：多进程并发重建不互踩
     tmp.write_text(json.dumps(index, ensure_ascii=False), encoding="utf-8")
     tmp.replace(out_path)
     return index
@@ -320,7 +342,7 @@ class LocalKnowledgeRetriever:
     # -- 检索 ------------------------------------------------------------
 
     def _min_score(self, index: dict[str, Any]) -> float:
-        """阈值：空串=按 mode 取默认；显式数字（含 0）生效。
+        """阈值：空串=按 mode 取默认；显式数字（含 0）生效，坏值回退默认。
 
         词法默认 0.08：短口语查询对长段落做余弦天然稀释（5 个字的话术完美
         对齐也只有 ~0.15），阈值过高会把正确答案全过滤掉——宁可有界噪音
@@ -328,14 +350,18 @@ class LocalKnowledgeRetriever:
         """
         raw = getenv("KNOWLEDGE_MIN_SCORE", "").strip()
         if raw:
-            return float(raw)
+            try:
+                return float(raw)
+            except ValueError:
+                logger.warning("KNOWLEDGE_MIN_SCORE=%r 不是数字，回退默认阈值", raw)
         return 0.32 if index["mode"] == "dense" else 0.08
 
-    def search(self, query: str, top_k: int = 3) -> list[KnowledgeHit]:
+    def search(self, query: str, top_k: int = 3,
+               domain_weights: dict[str, float] | None = None) -> list[KnowledgeHit]:
         query = (query or "").strip()
         if not query:
             return []
-        top_k = max(1, int(getenv("KNOWLEDGE_TOP_K", str(top_k)) or top_k))
+        top_k = max(1, _env_int("KNOWLEDGE_TOP_K", top_k))
         try:
             index, embedder = self._ready()
         except Exception as exc:  # noqa: BLE001 — 知识层自兜底
@@ -346,9 +372,32 @@ class LocalKnowledgeRetriever:
         try:
             qvec = embedder.embed_batch([query])[0]
         except Exception as exc:  # noqa: BLE001（语义 API 瞬断等）
-            logger.warning("查询向量化失败（provider=%s），本轮无知识注入: %s", embedder.name, exc)
-            return []
-        return self._diversify(self._score(index, qvec), self._min_score(index), top_k)
+            # 语义查询失败不让知识整轮缺席：词法现场重打分兜底（几百块毫秒级）
+            logger.warning("查询向量化失败（provider=%s），降级词法重打分: %s", embedder.name, exc)
+            return self._lexical_fallback(query, index, top_k, domain_weights)
+        return self._diversify(
+            self._score(index, qvec, domain_weights), self._min_score(index), top_k
+        )
+
+    def _lexical_fallback(self, query: str, index: dict[str, Any], top_k: int,
+                          domain_weights: dict[str, float] | None = None) -> list[KnowledgeHit]:
+        """语义 API 故障时的兜底：用词法向量对索引文本现场重打分。"""
+        lexical = LexicalEmbedder()
+        qvec = lexical.embed_batch([query])[0]
+        scored = [
+            (self._cos_sparse(qvec, lexical.embed_batch([c["text"]])[0]), c)
+            for c in index["chunks"]
+        ]
+        scored.sort(key=lambda p: p[0], reverse=True)
+        scored = self._apply_weights(scored, domain_weights)
+        scored.sort(key=lambda p: p[0], reverse=True)
+        return self._diversify(scored, self._min_score({"mode": "sparse"}), top_k)
+
+    @staticmethod
+    def _cos_sparse(a: dict[str, float], b: dict[str, float]) -> float:
+        if len(a) > len(b):
+            a, b = b, a
+        return sum(w * b.get(k, 0.0) for k, w in a.items())  # 两侧均已归一化
 
     # -- 内部 ------------------------------------------------------------
 
@@ -378,7 +427,7 @@ class LocalKnowledgeRetriever:
             return idx, self._embedder
 
     def _index_for(self, embedder: Any, *, allow_build: bool) -> dict[str, Any] | None:
-        path = self._index_dir / f"knowledge_index__{_slug(embedder.name)}.json"
+        path = self._index_dir / f"knowledge_index__{provider_slug(embedder.name)}.json"
         idx = self._load_if_fresh(path, embedder)
         if idx is not None:
             return idx
@@ -400,23 +449,46 @@ class LocalKnowledgeRetriever:
             return None
         if idx.get("provider") != embedder.name:
             return None
+        # 维度漂移（同名模型换了输出维度/改了 EMBEDDING_DIM）= 换了向量空间，
+        # 继续用会在错误子空间打分——视为过期
+        idx_dim = int(idx.get("dim") or 0)
+        emb_dim = getattr(embedder, "dim", 0) or 0
+        if idx_dim and emb_dim and idx_dim != emb_dim:
+            return None
         if self._hash is None:
-            self._hash = corpus_hash(iter_corpus(self._dir))
+            self._hash = corpus_hash(iter_corpus(self._dir), self._dir)
         if idx.get("corpus_hash") != self._hash:
             return None
         return idx
 
     @staticmethod
-    def _score(index: dict[str, Any], qvec: Any) -> list[tuple[float, dict[str, Any]]]:
+    def _apply_weights(scored: list[tuple[float, dict[str, Any]]],
+                       domain_weights: dict[str, float] | None
+                       ) -> list[tuple[float, dict[str, Any]]]:
+        """把学科相对权重乘进得分；权重缺省 1.0（调用方已做过归一化）。"""
+        if not domain_weights:
+            return scored
+        return [(score * domain_weights.get(chunk["domain"], 1.0), chunk)
+                for score, chunk in scored]
+
+    @staticmethod
+    def _score(index: dict[str, Any], qvec: Any,
+               domain_weights: dict[str, float] | None = None
+               ) -> list[tuple[float, dict[str, Any]]]:
         dense = index["mode"] == "dense"
         scored: list[tuple[float, dict[str, Any]]] = []
         for chunk in index["chunks"]:
             if dense:
-                score = sum(a * b for a, b in zip(qvec, chunk["vec"]))
+                vec = chunk["vec"]
+                if len(vec) != len(qvec):
+                    continue  # 维度不一致：宁缺勿错（zip 截断会算出假高分）
+                score = sum(a * b for a, b in zip(qvec, vec))
             else:
                 small, large = (qvec, chunk["sparse"]) if len(qvec) <= len(chunk["sparse"]) \
                     else (chunk["sparse"], qvec)
                 score = sum(w * large.get(k, 0.0) for k, w in small.items())
+            if domain_weights:
+                score *= domain_weights.get(chunk["domain"], 1.0)
             scored.append((score, chunk))
         scored.sort(key=lambda p: p[0], reverse=True)
         return scored
@@ -442,5 +514,6 @@ class LocalKnowledgeRetriever:
         return hits
 
 
-def _slug(name: str) -> str:
+def provider_slug(name: str) -> str:
+    """provider 名 → 索引文件名片段（公共工具：CLI 建索引与检索器共用）。"""
     return re.sub(r"[^a-zA-Z0-9]+", "-", name).strip("-").lower()[:40]

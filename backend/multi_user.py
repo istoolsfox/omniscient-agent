@@ -17,12 +17,13 @@ from __future__ import annotations
 
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import mood as mood_mod
 from chat.decider import ReplyDecider
-from chat.ohmo_chat import NUDGE_MIN_INTERVAL, RECENT_CAP
+from chat.ohmo_chat import MAX_PENDING, NUDGE_MIN_INTERVAL, RECENT_CAP
 from config import require_env
 from core import crisis
 from core.ports import KnowledgeRetriever, OhmoGateway
@@ -30,6 +31,9 @@ from core.ratelimit import SlidingWindowRateLimiter
 from humanize import chunk_delays_ms, maybe_typo, split_reply, think_delay_ms
 from services import knowledge_context
 from users import User, append_session_log
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 class RateLimitedError(RuntimeError):
@@ -60,7 +64,6 @@ class MultiUserChatService:
     """按用户隔离的类人对话服务。"""
 
     MAX_SESSIONS = 200  # 防内存缓增：超出时淘汰空闲会话（正被使用的跳过）
-    MAX_PENDING = 40    # 倾听中缓存的最大条数：超过上限丢弃最旧的，防 long-listening 内存无限涨（M1）
 
     def __init__(
         self,
@@ -97,21 +100,43 @@ class MultiUserChatService:
         self._locks: dict[str, threading.RLock] = {}
         self._registry_lock = threading.Lock()
 
-    def _session(self, user_id: str) -> tuple[ChatSession, threading.RLock]:
-        with self._registry_lock:
-            if user_id not in self._sessions:
-                self._sessions[user_id] = ChatSession()
-                self._locks[user_id] = threading.RLock()
-                if len(self._sessions) > self.MAX_SESSIONS:
-                    self._evict_idle_session()
-            return self._sessions[user_id], self._locks[user_id]
+    @contextmanager
+    def _session(self, user_id: str) -> Iterator[ChatSession]:
+        """取（或建）会话并持锁返回；with 退出即释放。
+
+        不变式：驱逐发生在注册表锁内、只挑"非阻塞拿不到锁"的会话——所以
+        安全yield的条件是"握着会话锁 + 注册表锁确认归属"同时成立。锁被
+        别的请求持有时，必须放掉注册表锁再阻塞等（否则一次 180s 的生成
+        会冻结全站所有用户），醒来后归属校验失败（被驱逐重建）就重来。
+        """
+        while True:
+            with self._registry_lock:
+                sess = self._sessions.get(user_id)
+                if sess is None:
+                    # 先驱逐再插入：新会话绝不能成为驱逐候选（否则自己刚建的
+                    # 会话被自己驱逐，下面的锁引用直接 KeyError）
+                    if len(self._sessions) >= self.MAX_SESSIONS:
+                        self._evict_idle_session()
+                    sess = ChatSession()
+                    self._sessions[user_id] = sess
+                    self._locks[user_id] = threading.RLock()
+                lock = self._locks[user_id]
+                if lock.acquire(blocking=False):
+                    break
+            lock.acquire()  # 等待期间不占用注册表锁，其他用户照常进出
+            with self._registry_lock:
+                valid = self._sessions.get(user_id) is sess and self._locks.get(user_id) is lock
+            if valid:
+                break
+            lock.release()  # 等到的是已被驱逐重建的旧锁：换新身份重来
+        try:
+            yield sess
+        finally:
+            lock.release()
 
     def _evict_idle_session(self) -> None:
         """淘汰最早的空闲会话（锁拿不到说明正在用，跳过）。"""
         for old_id in list(self._sessions):
-            if old_id not in self._locks:
-                self._sessions.pop(old_id, None)
-                continue
             lock = self._locks[old_id]
             if lock.acquire(blocking=False):
                 try:
@@ -123,26 +148,25 @@ class MultiUserChatService:
 
     def _cap_pending(self, pending: list[str]) -> list[str]:
         """pending 超过上限时丢弃最旧的消息，防无限增长（M1）。"""
-        return pending[-self.MAX_PENDING:] if len(pending) > self.MAX_PENDING else pending
+        return pending[-MAX_PENDING:] if len(pending) > MAX_PENDING else pending
 
     def chat(self, user: User, message: str) -> dict[str, Any]:
         """处理一条用户消息，返回 {decision, ok, reply, pending, ...}。"""
-        message = message.strip()
+        # NUL 字节会让 subprocess 参数构造直接抛 ValueError，入口统一剥掉
+        message = message.strip().replace("\x00", "")
         if not message:
             return {"decision": "empty", "ok": True, "reply": None, "pending": 0}
 
-        if self._limiter is not None:
+        # 危机识别先行：高危消息绝不被限流挡住（求助的人最怕"歇 X 秒再发"）
+        crisis_hit = crisis.detect(message)
+        if self._limiter is not None and not crisis.is_high(crisis_hit):
             allowed, retry_after = self._limiter.hit(user.user_id)
             if not allowed:
                 raise RateLimitedError(retry_after)
 
-        sess, lock = self._session(user.user_id)
-        with lock:
+        with self._session(user.user_id) as sess:
             now = time.monotonic()
             gap = now - sess.last_reply_ts if sess.last_reply_ts else 0.0
-
-            # 危机识别先行：高危时绝不倾听/插话——"多句一答"的拟人节奏给安全让路
-            crisis_hit = crisis.detect(message)
 
             if crisis.is_high(crisis_hit):
                 mode = "reply_now"
@@ -166,8 +190,10 @@ class MultiUserChatService:
                 # 情绪注入：让 ohmo 带着连续的心情说话
                 merged = mood_mod.inject(merged, mood_mod.load(user.home))
                 # 知识注入：常驻行为手册 + 检索命中的知识段落（插在情绪之上，
-                # 让稳定的手册成为 prompt 头部以吃满 DeepSeek 前缀缓存）
-                merged = knowledge_context.augment(merged, query=query_text, retriever=self._knowledge)
+                # 让稳定的手册成为 prompt 头部以吃满 DeepSeek 前缀缓存；
+                # user_home 启用学科权重与 auto 自适应）
+                merged = knowledge_context.augment(
+                    merged, query=query_text, retriever=self._knowledge, user_home=user.home)
                 # 危机陪伴守则最后前置（有危机时位于 prompt 最前端，安全最高优先）
                 merged = crisis.inject(merged, crisis_hit)
                 _t0 = time.monotonic()
@@ -189,7 +215,9 @@ class MultiUserChatService:
                 if len(sess.recent) > RECENT_CAP:
                     sess.recent = sess.recent[-RECENT_CAP:]
                 append_session_log(user, "assistant", reply)
-                sess.last_reply_ts = now
+                # 生成最长可达数十秒：时间戳取"回复完成时"，否则决策看到的
+                # 沉默间隔被系统性放大一个生成时长，nudge 节奏失真
+                sess.last_reply_ts = time.monotonic()
                 # 后台更新情绪状态（LLM，失败静默），让心情跨轮连续
                 mood_mod.update_async(
                     user.home, self._api_key, [m["content"] for m in sess.recent[-6:]]
@@ -222,7 +250,7 @@ class MultiUserChatService:
                     if len(sess.recent) > RECENT_CAP:
                         sess.recent = sess.recent[-RECENT_CAP:]
                     append_session_log(user, "assistant", nudge_text)
-                    sess.last_reply_ts = now
+                    sess.last_reply_ts = time.monotonic()
                     replied = True
                 sess.pending.append(message)
                 sess.pending = self._cap_pending(sess.pending)

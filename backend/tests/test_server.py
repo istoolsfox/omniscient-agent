@@ -144,6 +144,55 @@ class ServerTestCase(unittest.TestCase):
         r = client.post("/v1/daily-mood/bob", json={"mood": "nope"}, headers=bob_headers)
         self.assertIn(r.status_code, (400, 422, 503))
 
+    def test_knowledge_weights_endpoints(self) -> None:
+        """知识域权重：默认均一 → auto 模式拒收手动值 → 切手动后可设 → 越界被钳。"""
+        try:
+            from fastapi.testclient import TestClient
+        except ImportError as exc:
+            self.skipTest(f"缺少 httpx: {exc}")
+
+        import server
+
+        client = TestClient(server.build_app())
+        admin_headers = {"Authorization": "Bearer admin-token"}
+        r = client.post("/v1/users", json={"user_id": "carol", "display_name": "Carol"},
+                        headers=admin_headers)
+        self.assertEqual(r.status_code, 201, r.text)
+        headers = {"Authorization": f"Bearer {r.json()['token']}"}
+        url = "/v1/knowledge/carol/weights"
+
+        # 无 token / 他人路径 → 401
+        self.assertEqual(client.get(url).status_code, 401)
+        self.assertEqual(client.get("/v1/knowledge/nobody/weights", headers=headers).status_code, 401)
+
+        # 默认：auto=True，全员 0.5，学科清单带中文名
+        r = client.get(url, headers=headers)
+        self.assertEqual(r.status_code, 200, r.text)
+        data = r.json()
+        self.assertTrue(data["auto"])
+        self.assertTrue(data["domains"])
+        labels = {d["key"]: d["label"] for d in data["domains"]}
+        self.assertEqual(labels.get("tcm"), "中医养生")
+        self.assertEqual(set(data["values"].values()), {0.5})
+
+        # auto 模式下手动改值 → 400（"勾选 AI 时用户不能自己调整"是硬约束）
+        r = client.put(url, json={"values": {"tcm": 0.9}}, headers=headers)
+        self.assertEqual(r.status_code, 400, r.text)
+
+        # 只切模式（auto 保持 true）不受影响；带 auto:false 的手动设置生效
+        self.assertEqual(client.put(url, json={"auto": True}, headers=headers).status_code, 200)
+        r = client.put(url, json={"auto": False, "values": {"tcm": 5.0, "daoism": 0.85, "hack": 1.0}},
+                       headers=headers)
+        self.assertEqual(r.status_code, 200, r.text)
+        values = client.get(url, headers=headers).json()["values"]
+        self.assertEqual(values["tcm"], 1.0, "超界钳到 1")
+        self.assertAlmostEqual(values["daoism"], 0.85)
+        self.assertNotIn("hack", values, "未知学科丢弃")
+
+        # 手动模式下再带 values 也合法
+        self.assertEqual(
+            client.put(url, json={"values": {"tcm": 0.3}}, headers=headers).status_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main()

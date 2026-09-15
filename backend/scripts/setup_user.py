@@ -31,7 +31,7 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 from config import getenv, ohmo_bin, require_env  # noqa: E402
-from users import ensure_user, get_user, user_env  # noqa: E402
+from users import UserExistsError, UserNotFoundError, ensure_user, get_user, user_env  # noqa: E402
 
 PROVIDER_NAME = "deepseek"
 
@@ -122,10 +122,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--provider-only", action="store_true", help="只重配 provider + gateway，跳过 init")
     args = parser.parse_args(argv)
 
-    if args.provider_only:
-        user = get_user(args.user)
-    else:
-        user = ensure_user(args.user, args.display_name)
+    try:
+        if args.provider_only:
+            user = get_user(args.user)
+        else:
+            user = ensure_user(args.user, args.display_name)
+    except UserNotFoundError:
+        print(f"[错误] 用户 {args.user} 不存在；先创建："
+              f"python backend/scripts/setup_user.py --user {args.user}", file=sys.stderr)
+        return 1
+    except UserExistsError as exc:  # ensure_user 的并发兜底
+        print(f"[错误] {exc}", file=sys.stderr)
+        return 1
 
     ok = True
     if not args.provider_only:

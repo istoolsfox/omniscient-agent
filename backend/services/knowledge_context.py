@@ -4,7 +4,9 @@
 inproc / subprocess 两条网关路径都无需感知，OpenHarness 内部零改动。
 首行护栏明确"这是系统资料不是用户发言"，并要求 ohmo 化用而非照搬。
 
-失败语义：本模块任何环节失败都返回原文（聊天永不被知识层拖垮）。
+知识域权重（domain_weights.py）在这里接入：传 user_home 即启用——
+检索得分按用户权重（或自适应后的权重）重排，命中后若为 auto 模式
+则在后台微调权重。任何失败都返回原文（聊天永不被知识层拖垮）。
 """
 
 from __future__ import annotations
@@ -16,6 +18,8 @@ from config import getenv
 from core.ports import KnowledgeRetriever
 
 logger = logging.getLogger(__name__)
+
+import domain_weights as dw  # noqa: E402 — 权重策略与持久化都在这一模块
 
 _MANUAL_PATH = Path(__file__).resolve().parent.parent / "knowledge" / "MANUAL.md"
 
@@ -30,37 +34,56 @@ _BLOCK_HEADER = (
 
 
 def load_manual(*, max_chars: int = 3600) -> str:
-    """常驻行为手册全文（进程内缓存）。缺失返回空串（不阻塞聊天）。"""
+    """常驻行为手册全文（进程内缓存）。缺失返回空串（不阻塞聊天）。
+
+    读取失败不缓存空串：瞬时 OSError（如挂载抖动）不该让危机红线
+    在进程剩余生命周期里永久缺席，下一轮重试。
+    """
     global _MANUAL_CACHE
     if _MANUAL_CACHE is None:
         try:
             _MANUAL_CACHE = _MANUAL_PATH.read_text(encoding="utf-8").strip()
         except OSError as exc:
             logger.warning("MANUAL.md 读取失败，本轮无常驻手册: %s", exc)
-            _MANUAL_CACHE = ""
+            return ""
     return _MANUAL_CACHE[:max_chars]
 
 
 _MANUAL_CACHE: str | None = None
 
 
-def augment(text: str, *, query: str, retriever: KnowledgeRetriever | None) -> str:
+def augment(text: str, *, query: str, retriever: KnowledgeRetriever | None,
+            user_home: Path | None = None) -> str:
     """把手册 + 检索命中拼到 text 前面。任何失败都原样返回 text。
 
     语义约定：retriever 为 None 表示知识功能整体关闭（不注入任何东西）；
     功能开启时 MANUAL **每轮必在**（危机红线不依赖检索命中——"我不想活了"
     只有 6 个字，恰恰是最需要手册的消息），检索命中只是追加。
+    user_home 给定时启用学科权重：检索按权重重排，auto 模式下命中后自适应。
     """
     if retriever is None:
         return text
 
+    prefs = None
+    if user_home is not None:
+        try:
+            prefs = dw.load(user_home)  # 读取失败 → 默认权重（等效无权重），聊天不受影响
+        except Exception:  # noqa: BLE001
+            prefs = None
+
     hits = []
     if len((query or "").strip()) >= _MIN_QUERY_CHARS:
         try:
-            hits = retriever.search(query)
+            if prefs is not None:
+                hits = retriever.search(query, domain_weights=dw.effective(prefs.values))
+            else:
+                hits = retriever.search(query)
         except Exception as exc:  # noqa: BLE001 — 知识层自兜底
             logger.warning("知识检索失败，本轮仅注入手册: %s", exc)
             hits = []
+
+    if prefs is not None and prefs.auto and hits:
+        dw.adapt_async(user_home, [h.domain for h in hits])
 
     block_cap = int(getenv("KNOWLEDGE_INJECT_MAX_CHARS", "5500") or 5500)
     parts: list[str] = [_BLOCK_HEADER]

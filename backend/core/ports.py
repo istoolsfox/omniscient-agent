@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from users import User
 
 
@@ -108,7 +110,10 @@ class KnowledgeRetriever(Protocol):
     知识层永远不允许拖垮聊天主链路。
     """
 
-    def search(self, query: str, top_k: int = 3) -> list[KnowledgeHit]:
+    def search(self, query: str, top_k: int = 3,
+               domain_weights: "Mapping[str, float] | None" = None) -> list[KnowledgeHit]:
+        """domain_weights：学科 → 相对权重（0~1），乘进得分参与排序；
+        None = 不加权。实现可以不支持，但端口签名统一（调用方传参即生效）。"""
         ...
 
 

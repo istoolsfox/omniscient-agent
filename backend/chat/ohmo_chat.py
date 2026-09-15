@@ -55,6 +55,7 @@ from users import User, append_session_log, ensure_user  # noqa: E402
 
 NUDGE_MIN_INTERVAL = float(getenv("NUDGE_MIN_INTERVAL", "40"))
 RECENT_CAP = 60  # 决策上下文上限，防止长会话无限增长
+MAX_PENDING = 40  # 倾听中缓存上限：超过丢弃最旧的，防长倾诉内存无限涨（CLI/服务端共用）
 PROACTIVE_POLL_SECONDS = float(getenv("PROACTIVE_POLL_SECONDS", "20"))
 
 
@@ -153,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
 
     while True:
         try:
-            line = input("你 > ").strip()
+            line = input("你 > ").strip().replace("\x00", "")  # NUL 会让子进程参数构造炸掉
         except (EOFError, KeyboardInterrupt):
             print("\n再见，随时来找我。")
             break
@@ -191,14 +192,17 @@ def main(argv: list[str] | None = None) -> int:
             query_text = merged  # 检索查询只用用户原话
             # 情绪注入：让 ohmo 带着连续的心情说话
             merged = mood_mod.inject(merged, mood_mod.load(user.home))
-            # 知识注入：常驻手册 + 检索命中（插在情绪之上，稳定头部吃前缀缓存）
-            merged = knowledge_context.augment(merged, query=query_text, retriever=knowledge_retriever)
+            # 知识注入：常驻手册 + 检索命中（插在情绪之上，稳定头部吃前缀缓存；
+            # user.home 启用学科权重与 auto 自适应）
+            merged = knowledge_context.augment(
+                merged, query=query_text, retriever=knowledge_retriever, user_home=user.home)
             # 危机陪伴守则最后前置（有危机时位于 prompt 最前端，安全最高优先）
             merged = crisis_mod.inject(merged, crisis_hit)
             ok, reply = run_ohmo(merged, cont=session_started, user=user)
             if not ok:
                 print(f"⚠ {reply}\n", file=sys.stderr)
                 pending.append(line)  # 保留本轮内容，失败后下次合并重发
+                pending = pending[-MAX_PENDING:]
                 continue
             pending = []
             session_started = True
@@ -212,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"❤ {crisis_mod.hotline_line()}\n", file=sys.stderr)
             recent = _push(recent, {"role": "assistant", "content": reply})
             append_session_log(user, "assistant", reply)
-            last_reply_ts = now
+            last_reply_ts = time.monotonic()  # 生成完成后计时，沉默间隔不被生成时长放大
             mood_mod.update_async(user.home, api_key, [m["content"] for m in recent[-6:]])
 
         elif mode == "nudge":
@@ -222,12 +226,14 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"AI > {nudge_text}\n")
                 recent = _push(recent, {"role": "assistant", "content": nudge_text})
                 append_session_log(user, "assistant", nudge_text)
-                last_reply_ts = now
+                last_reply_ts = time.monotonic()
             pending.append(line)
+            pending = pending[-MAX_PENDING:]
             print(f"（正在倾听…已缓存 {len(pending)} 条）", file=sys.stderr)
 
         else:  # listening：保持倾听，不回复
             pending.append(line)
+            pending = pending[-MAX_PENDING:]
             print(f"（正在倾听…已缓存 {len(pending)} 条）", file=sys.stderr)
 
     return 0

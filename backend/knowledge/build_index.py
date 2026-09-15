@@ -26,8 +26,10 @@ from adapters.knowledge_retriever import (  # noqa: E402
     LexicalEmbedder,
     build_index,
     chunk_markdown,
+    corpus_hash,
     iter_corpus,
     make_embedder,
+    provider_slug,
 )
 
 
@@ -75,27 +77,25 @@ def main() -> int:
 
     embedder = _embedder_by_name(args.provider)
     force = args.force
-    target = INDEX_DIR / f"knowledge_index__{_provider_slug(embedder)}.json"
+    target = INDEX_DIR / f"knowledge_index__{provider_slug(embedder.name)}.json"
     if not force and target.is_file():
         import json
 
-        existing = json.loads(target.read_text(encoding="utf-8"))
-        from adapters.knowledge_retriever import corpus_hash
-
-        if existing.get("corpus_hash") == corpus_hash(corpus):
+        try:
+            existing = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"[提示] 现有索引不可读（{exc}），将重建。")
+            existing = {}
+        if existing.get("corpus_hash") == corpus_hash(corpus, root):
             print(f"\n索引已是最新（{target.name}，built_at={existing.get('built_at')}），跳过。--force 可强制重建。")
             return 0
 
     print(f"\nprovider: {embedder.name}，写入 {target.name} …")
-    index = build_index(corpus[0][0].parent, embedder, target, corpus=corpus)
+    # 语料根是 knowledge/ 本身——传第一个文件的 parent 会把其余学科的文件
+    # 判成"不在语料内"直接崩（且 domain 全部算错）
+    index = build_index(root, embedder, target, corpus=corpus)
     print(f"完成：{len(index['chunks'])} 段，mode={index['mode']}，hash={index['corpus_hash']}，built_at={index['built_at']}")
     return 0
-
-
-def _provider_slug(embedder) -> str:
-    import re
-
-    return re.sub(r"[^a-zA-Z0-9]+", "-", embedder.name).strip("-").lower()[:40]
 
 
 if __name__ == "__main__":

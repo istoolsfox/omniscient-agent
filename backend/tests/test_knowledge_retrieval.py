@@ -99,6 +99,20 @@ class KnowledgeRetrievalTestCase(unittest.TestCase):
         r = self._retriever()
         self.assertEqual(r.search("qqxx"), [], "完全无关的乱码不应命中")
 
+    def test_domain_weights_rescore_and_exclude(self) -> None:
+        """学科权重：命中的学科被压到 0 后不再出现；正常加权只重排不崩。"""
+        r = self._retriever()
+        # 无权重：tcm 命中（基线）
+        self.assertEqual(r.search("舌苔厚腻身体困重", top_k=3)[0].domain, "tcm")
+        # tcm 权重 0（相对权重 0/1）→ 该学科整体出局
+        hits = r.search("舌苔厚腻身体困重", top_k=3,
+                        domain_weights={"tcm": 0.0, "philosophy": 1.0})
+        self.assertTrue(all(h.domain != "tcm" for h in hits), hits)
+        # tcm 正常权重：仍是 top1，得分不变（effective 归一后 top=1.0）
+        hits2 = r.search("舌苔厚腻身体困重", top_k=3,
+                         domain_weights={"tcm": 1.0, "philosophy": 0.5})
+        self.assertEqual(hits2[0].domain, "tcm")
+
     def test_provider_mismatch_triggers_rebuild(self) -> None:
         idx_dir = self.kdir / "index"
         idx_dir.mkdir(parents=True)
@@ -115,25 +129,53 @@ class KnowledgeRetrievalTestCase(unittest.TestCase):
         from services import knowledge_context
 
         class FakeRetriever:
-            def search(self, query, top_k=3):
+            def search(self, query, top_k=3, domain_weights=None):
                 return [KnowledgeHit("tcm", "tcm/SKILL.md", "一、湿气", 0.9, "舌苔厚是湿气。")]
 
         text = "用户原话"
-        out = knowledge_context.augment(text, query="最近舌苔厚腻身体困重怎么办", retriever=FakeRetriever())
+        out = knowledge_context.augment(text, query="最近舌苔厚腻身体重怎么办", retriever=FakeRetriever())
         self.assertTrue(out.startswith("【系统内部参考资料"))
         self.assertIn("行为手册", out)
         self.assertIn("舌苔厚是湿气", out)
         self.assertTrue(out.endswith("【参考资料结束】\n" + text))
 
+    def test_augment_passes_weights_and_adapts(self) -> None:
+        """user_home 给定时：权重传入检索，auto 模式下按命中学科触发自适应。"""
+        import tempfile as _tf
+        from services import knowledge_context
+
+        seen: dict = {}
+
+        class Recording:
+            def search(self, query, top_k=3, domain_weights=None):
+                seen["weights"] = domain_weights
+                from core.ports import KnowledgeHit
+                return [KnowledgeHit("tcm", "tcm/SKILL.md", "湿气", 0.9, "舌苔厚是湿气。")]
+
+        orig_adapt = knowledge_context.dw.adapt_async
+        adapted: list = []
+        knowledge_context.dw.adapt_async = lambda home, domains: adapted.append(domains)
+        try:
+            with _tf.TemporaryDirectory() as td:
+                out = knowledge_context.augment(
+                    "用户原话", query="最近舌苔厚腻身体困重怎么办",
+                    retriever=Recording(), user_home=Path(td))
+        finally:
+            knowledge_context.dw.adapt_async = orig_adapt
+        self.assertIn("舌苔厚是湿气", out)
+        self.assertIsNotNone(seen["weights"], "相对权重必须传给检索器")
+        self.assertEqual(seen["weights"].get("tcm"), 1.0, "默认全员 0.5 归一后 tcm=1.0")
+        self.assertEqual(adapted, [["tcm"]], "auto 缺省开启，命中后必须触发自适应")
+
     def test_augment_degrades_silently(self) -> None:
         from services import knowledge_context
 
         class Broken:
-            def search(self, query, top_k=3):
+            def search(self, query, top_k=3, domain_weights=None):
                 raise RuntimeError("boom")
 
         class Empty:
-            def search(self, query, top_k=3):
+            def search(self, query, top_k=3, domain_weights=None):
                 return []
 
         text = "用户原话"
@@ -169,13 +211,24 @@ class KnowledgeServiceIntegrationTestCase(unittest.TestCase):
         os.environ["DEEPSEEK_API_KEY"] = "sk-test"
         # 决策/情绪后台 API 不可达 → 快速失败
         os.environ["DEEPSEEK_BASE_URL"] = "http://127.0.0.1:1"
-        # 情绪更新后台线程与临时沙箱清理赛跑 → 集成测试里直接短路
+        # 情绪更新后台线程与临时沙箱清理赛跑 → 集成测试里直接短路（patch 必须还原）
         import mood as _mood
 
+        cls._orig_update_async = _mood.update_async
         _mood.update_async = lambda *a, **k: None
+        # 知识权重自适应同理：auto 命中会起线程写临时沙箱
+        import domain_weights as _dw
+
+        cls._orig_adapt_async = _dw.adapt_async
+        _dw.adapt_async = lambda *a, **k: None
 
     @classmethod
     def tearDownClass(cls) -> None:
+        import mood as _mood
+        import domain_weights as _dw
+
+        _mood.update_async = cls._orig_update_async
+        _dw.adapt_async = cls._orig_adapt_async
         cls.tmp.cleanup()
 
     def test_chat_prompt_contains_knowledge_block(self) -> None:
@@ -190,7 +243,7 @@ class KnowledgeServiceIntegrationTestCase(unittest.TestCase):
                 return True, "好的"
 
         class FakeRetriever:
-            def search(self, query, top_k=3):
+            def search(self, query, top_k=3, domain_weights=None):
                 return [KnowledgeHit("psychology", "psychology/SKILL.md", "情绪急救", 0.9, "先接住，再给方法。")]
 
         svc = MultiUserChatService(

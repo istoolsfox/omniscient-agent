@@ -120,12 +120,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     action = install_to if args.with_skills else retire_to
-    installed_any = False
 
     if not args.user and not args.all_users:
         print(f"[1/1] 本机主用户（{run_cwd() / 'skills'}）")
-        n = action(run_cwd() / "skills", "主用户")
-        installed_any = n > 0
+        action(run_cwd() / "skills", "主用户")
     else:
         step = 1
         if args.all_users:
@@ -134,8 +132,7 @@ def main(argv: list[str] | None = None) -> int:
                 print("没有已注册的沙箱用户")
             for user in users:
                 print(f"[{step}] 用户 {user.user_id}（{user.home / '.openharness' / 'skills'}）")
-                n = action(user.home / ".openharness" / "skills", user.user_id)
-                installed_any = installed_any or n > 0
+                action(user.home / ".openharness" / "skills", user.user_id)
                 step += 1
         else:
             for uid in args.user:
@@ -147,8 +144,7 @@ def main(argv: list[str] | None = None) -> int:
                     step += 1
                     continue
                 print(f"[{step}] 用户 {uid}（{home / '.openharness' / 'skills'}）")
-                n = action(home / ".openharness" / "skills", uid)
-                installed_any = installed_any or n > 0
+                action(home / ".openharness" / "skills", uid)
                 step += 1
 
     print()
@@ -160,7 +156,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print("完成。知识现经由「MANUAL 常驻 + 本地检索」每轮注入对话，")
         print("详见 docs/KNOWLEDGE_RAG.md；评测：python backend/scripts/eval_knowledge.py")
-    return 0 if installed_any else 0  # 退役无副本可清也算成功
+    return 0  # 退役无副本可清也算成功（退出码只区分成败，不区分清理量）
 
 
 if __name__ == "__main__":

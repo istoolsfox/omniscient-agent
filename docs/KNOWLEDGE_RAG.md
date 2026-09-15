@@ -25,7 +25,8 @@
                 ▼
    services/knowledge_context.augment(merged, query, retriever)
      ├─ MANUAL.md 常驻注入（每轮必在，~2.6K 字符：原则/分诊/红线/AI 身份规则）
-     └─ retriever.search(query) top-3 命中段落（每段 ≤700 字符）
+     ├─ 学科权重（用户可调 / AI 自适应，domain_weights.py）
+     └─ retriever.search(query, domain_weights=…) top-3 命中段落（每段 ≤700 字符）
                 ▼
    merged = 【内部参考资料护栏】+ 手册 + 命中段落 +【结束】+ 用户消息
                 ▼
@@ -56,6 +57,26 @@
 - **索引**：`backend/knowledge/index/knowledge_index__<provider>.json`（gitignore 产物）。
   按 provider 分文件；运行期语义索引缺失/查询失败 → 自动降级词法。
   语料哈希按进程缓存：改语料后跑 `build_index.py --force` 或重启服务。
+
+### 知识域权重（可插拔学科的"参考度"旋钮）
+
+每个学科一个 0~1 权重，两种模式（`backend/domain_weights.py`，持久化在
+`<沙箱>/knowledge/weights.json`）：
+
+- **自适应（auto=True，缺省）**：每轮 reply_now 按检索命中的学科后台微调——
+  命中的向 1 靠拢（步长 0.12），未命中的向下限 0.1 缓慢衰减（0.04）。下限
+  保证学科不会被"饿死"（权重归零就永远不会再被检索到、无法回升）。无命中
+  不漂移。
+- **手动（auto=False）**：用户在设置面板自己拖；auto 模式下服务端对 values
+  一律 400（前端同时禁用滑杆）——"勾选 AI 时用户不能自己调整"是硬约束。
+
+权重是**相对**语义：检索前按最大值归一（`effective()`），全员相等时等效于
+无权重——绝不改变 `KNOWLEDGE_MIN_SCORE` 的绝对校准，调权重不会把所有命中
+悄悄压到阈值以下。初始全员 0.5。
+
+接口：`GET/PUT /v1/knowledge/{user_id}/weights`（`values: {学科: 0~1}`，
+越界钳制、未知学科丢弃）；注入点在 `services/knowledge_context.augment`
+（传 `user_home` 即启用）。
 
 ### 实测数据（27 条话术，2026-09-15）
 
