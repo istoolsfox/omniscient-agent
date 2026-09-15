@@ -73,11 +73,14 @@ echo "== [3/4] 重启服务 =="
 ssh "$SSH_HOST" "grep -q '^OMNISCIENT_ALLOWED_HOSTS=' $REMOTE_BASE/backend/.env" \
   || { echo "❌ 服务器 .env 缺 OMNISCIENT_ALLOWED_HOSTS，中止重启（见 deploy/README.md）"; exit 1; }
 ssh "$SSH_HOST" 'sudo systemctl restart ohmo-agent && sleep 4 && sudo systemctl is-active ohmo-agent'
+# 主动关怀守护（装了才重启；unit 文件在 deploy/ohmo-proactive.service，安装见其头部注释）
+ssh "$SSH_HOST" 'if systemctl list-unit-files --type=service | grep -q "^ohmo-proactive"; then sudo systemctl restart ohmo-proactive && sudo systemctl is-active ohmo-proactive; else echo "ohmo-proactive 未安装，跳过"; fi'
 
 echo "== [4/4] 健康检查 =="
 sleep 2
-code=$(curl -s --noproxy '*' --max-time 8 -o /dev/null -w "%{http_code}" "http://$(ssh -G "$SSH_HOST" 2>/dev/null | awk '/^hostname /{print $2; exit}' 2>/dev/null):8000/health" 2>/dev/null || echo "")
+# 公网 8000 已收口（防火墙只放 22/80/443）：健康检查走 nginx HTTPS 正门（自签证书 -k）
+code=$(curl -sk --noproxy '*' --max-time 8 -o /dev/null -w "%{http_code}" "https://$(ssh -G "$SSH_HOST" 2>/dev/null | awk '/^hostname /{print $2; exit}' 2>/dev/null)/health" 2>/dev/null || echo "")
 # 兜底：从 ssh config 取 hostname
-[ "$code" != "200" ] && { hn=$(grep -A5 "Host $SSH_HOST" ~/.ssh/config | awk '/HostName/{print $2; exit}'); code=$(curl -s --noproxy '*' --max-time 8 -o /dev/null -w "%{http_code}" "http://$hn:8000/health"); }
+if [ "$code" != "200" ]; then hn=$(grep -A5 "Host $SSH_HOST" ~/.ssh/config | awk '/HostName/{print $2; exit}'); code=$(curl -sk --noproxy '*' --max-time 8 -o /dev/null -w "%{http_code}" "https://$hn/health"); fi
 echo "   /health → HTTP $code"
 [ "$code" = "200" ] && echo "✅ 同步完成，服务健康" || echo "⚠️ 服务可能异常，检查: ssh $SSH_HOST; sudo journalctl -u ohmo-agent -f"

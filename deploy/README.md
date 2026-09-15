@@ -3,22 +3,23 @@
 服务器：Ubuntu 24.04 / 2 核 1.6G / 阿里云 ECS `118.178.142.2`，SSH 别名 `toolsfox-ohmo`。
 
 ## 访问方式
-- 站点（HTTP）：`http://118.178.142.2:8000/`（直连应用）
-- 站点（HTTPS）：`https://118.178.142.2/`（自签证书，浏览器首次访问需"高级→继续访问"信任一次；`http://118.178.142.2/` 会被 301 跳转到 HTTPS）
+- 站点（HTTPS 正门）：`https://118.178.142.2/`（自签证书，浏览器首次访问需"高级→继续访问"信任一次；`http://118.178.142.2/` 会被 301 跳转到 HTTPS）
+- 公网 8000 直连已收口（2026-09-15）：应用仍监听 8000 但仅本机回环可达，唯一公网入口是 443
 - SSH：`ssh toolsfox-ohmo`
 
 ## 服务器进程架构
 | 组件 | 位置 | 说明 |
 |------|------|------|
-| Web 服务 | systemd `ohmo-agent` | FastAPI，监听 `0.0.0.0:8000` |
+| Web 服务 | systemd `ohmo-agent` | FastAPI，监听 `0.0.0.0:8000`（公网已收口，仅本机可达；`MemoryMax=800M`） |
 | HTTPS 反代 | nginx `ohmo-tls` 站点 | 443 自签证书（SAN IP）→ `127.0.0.1:8000`；证书 `/etc/ssl/{certs/ohmo.crt,private/ohmo.key}`，10 年期；80 端口同站点内做 301 → HTTPS |
+| 主动关怀守护 | systemd `ohmo-proactive` | `proactive.py --daemon`，每 600s 一轮全用户调度（时间窗问候/事件提醒/记忆回访；`MemoryMax=200M`）。unit 文件在 `deploy/ohmo-proactive.service`
 | 每日备份 | crontab 04:30 | `deploy/backup.sh` → `~/omniscient-agent-backup/`（PG dump + 沙箱 tar，保留 14 天），Mac 端 `deploy/pull_backup.sh` 拉回 |
 | 运行 Python | `~/OpenHarness/.venv/bin/python` | **同时装有** openharness/ohmo + fastapi/psycopg（`uv pip install` 补过） |
 | 项目代码 | `~/omniscient-agent/` | **非 git 仓库**，靠 scp 对齐 |
 | OpenHarness | `~/OpenHarness/`（仓库外） | github.com/HKUDS/OpenHarness，`uv sync` 安装 |
 | 数据库 | `ohmo`（PostgreSQL 16 本地） | 用户 ohmo，密码见后端 `.env` |
 | 用户沙箱 | `~/.omniscient/users/<id>/` | 每用户 `.ohmo` 工作区 + `.openharness` 配置 |
-| 防火墙 | ufw（22 + 80 + 8000 + 443） | 阿里云安全组放行 22 + 80 + 8000 + 443（80 仅供 301 跳转 HTTPS，443 为 HTTPS 反代） |
+| 防火墙 | ufw（22 + 80 + 443） | 阿里云安全组同（8000 于 2026-09-15 收口；80 仅供 301 跳转 HTTPS，443 为 HTTPS 反代） |
 
 ## 为什么不慢一次、以后怎么同步最快
 
@@ -80,6 +81,12 @@ ssh toolsfox-ohmo 'sudo journalctl -u ohmo-agent -f'
 ## HTTPS（nginx 自签反代）
 - 无域名，故自签 10 年期证书（CN=ohmo-118.178.142.2，SAN IP:118.178.142.2）；浏览器首访需手动信任。
 - nginx 站点 `/etc/nginx/sites-available/ohmo-tls`：443 → `127.0.0.1:8000`（`proxy_read_timeout 300s` 兼顾长回复）；同站点内 80 端口只做 `301 → https://$host$request_uri`，明文不进应用（需 ufw + 安全组同时放行 80）。
+- `proxy_set_header X-Real-IP $remote_addr;`（已配置）：登录/进化等限流按来源 IP 计数，
+  反代下直连地址恒为 127.0.0.1（不配 = 全体用户共享一个限流桶）。后端只在本机回环地址上
+  采信该头，公网 8000 已收口后不存在直连伪造面。
+- `client_max_body_size 16m;`（2026-09-15 已加，写在 ohmo-tls 的 server 块内）：语音转写上限
+  15MB，nginx 默认 1m 会先拦掉正常录音。注意**必须写在 server 块内**——写到 http 层会
+  改掉同机其他站点的上传上限。
 - 改动后 `sudo nginx -t && sudo systemctl reload nginx`。
 - 若日后有域名：certbot 签发 Let's Encrypt，替换 ssl_certificate 两行与 server_name 即可，后端零改动。
 
@@ -105,14 +112,21 @@ git filter-repo --path backend/.env --invert-paths
 git push --force --all
 ```
 
-### 2. 收掉公网 8000 直连端口
-8000 端口此前对公网开放（ufw + 阿里云安全组），允许绕过 HTTPS 明文访问
-（token 走明文）。HTTPS 反代（nginx 443）才是正门：
-
+### 2. 收掉公网 8000 直连端口（已完成 2026-09-15）
 ```bash
 ssh toolsfox-ohmo 'sudo ufw delete allow 8000/tcp'
-# 阿里云控制台 → 安全组 → 删除 8000 的入方向规则
+# 阿里云控制台 → 安全组 → 删除 8000 的入方向规则（本次两处都已执行）
 ```
+
+### 2b. 主动关怀守护上线（已完成 2026-09-15）
+```bash
+# unit 文件已入仓：deploy/ohmo-proactive.service
+ssh toolsfox-ohmo 'sudo cp ~/omniscient-agent/deploy/ohmo-proactive.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now ohmo-proactive'
+# 验证：systemctl status ohmo-proactive；journalctl -u ohmo-proactive -f
+```
+- `sync.sh` 已联动：部署时检测到 unit 存在会一并 restart。
+- 改过 unit 文件后需重新 `cp` + `daemon-reload`（sync.sh 只同步仓库内的文件，不自动改 /etc）。
+- 服务器时区已是 Asia/Shanghai（`timedatectl`），时间窗按北京时间走。
 
 ### 3. 登录接口已切 POST
 token 不再走 URL query（旧 GET /v1/auth/login 仅兼容保留）。前端已切换，

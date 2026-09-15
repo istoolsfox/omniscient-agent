@@ -1,0 +1,28 @@
+# omniscient-agent 主动关怀守护（proactive.py --daemon）
+# 安装（服务器）：
+#   sudo cp deploy/ohmo-proactive.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now ohmo-proactive
+# 验证：systemctl status ohmo-proactive；journalctl -u ohmo-proactive -f
+[Unit]
+Description=omniscient-agent proactive care daemon
+After=network.target postgresql.service
+Wants=postgresql.service
+# 崩溃自动拉起，但限制重启风暴：600 秒内 5 次后停手（小机器保护）
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=toolsfox
+WorkingDirectory=/home/toolsfox/omniscient-agent/backend
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/toolsfox/OpenHarness/.venv/bin/python proactive.py --daemon
+Restart=always
+RestartSec=30
+# 资源保护：调度是毫秒级文件读 + 偶发 LLM 调用，200M 封顶
+# （防泄漏拖垮同机合租的其他服务）
+MemoryMax=200M
+LimitNOFILE=2048
+
+[Install]
+WantedBy=multi-user.target
