@@ -59,26 +59,26 @@ class MultiUserServiceTestCase(unittest.TestCase):
 
         回复长度足够让 think_delay_ms 自然超过 THINK_CAP_AFTER_WAIT_MS，
         以此证明压缩逻辑（而非自然值）生效。
+        依赖倒置的直接收益：注入假网关即可模拟慢生成，不用 patch 模块属性。
         """
         import time as _t
 
         import multi_user as mu
         from multi_user import MultiUserChatService
 
-        svc = MultiUserChatService(api_key="sk-test")
+        class SlowGateway:
+            def generate_reply(self, prompt, *, cont, user):
+                _t.sleep(0.2)
+                return True, "这是一条足够长的回复。" * 12
+
+        svc = MultiUserChatService(api_key="sk-test", gateway=SlowGateway())
         alice = users.create_user("alice-fast")
-        real_skip, real_run = mu.REAL_THINK_SKIP_SECS, mu.run_ohmo
+        real_skip = mu.REAL_THINK_SKIP_SECS
         mu.REAL_THINK_SKIP_SECS = 0.05
-
-        def slow_ohmo(prompt, *, cont, user):
-            _t.sleep(0.2)
-            return True, "这是一条足够长的回复。" * 12
-
-        mu.run_ohmo = slow_ohmo
         try:
             r = svc.chat(alice, "你好呀")
         finally:
-            mu.run_ohmo, mu.REAL_THINK_SKIP_SECS = real_run, real_skip
+            mu.REAL_THINK_SKIP_SECS = real_skip
         self.assertTrue(r["ok"], r)
         self.assertLessEqual(r["think_ms"], mu.THINK_CAP_AFTER_WAIT_MS)
 
@@ -91,6 +91,22 @@ class MultiUserServiceTestCase(unittest.TestCase):
         capped = svc._cap_pending(list(range(svc.MAX_PENDING + 5)))
         self.assertEqual(len(capped), svc.MAX_PENDING)
         self.assertEqual(capped[0], 5)
+
+    def test_rate_limiter_raises_after_burst(self) -> None:
+        """聊天限流：超过窗口上限后抛 RateLimitedError（HTTP 层映射 429）。"""
+        from core.ratelimit import SlidingWindowRateLimiter
+        from multi_user import MultiUserChatService, RateLimitedError
+
+        limiter = SlidingWindowRateLimiter(2, 60.0)
+        svc = MultiUserChatService(api_key="sk-test", rate_limiter=limiter)
+        alice = users.create_user("alice-ratelimit")
+        self.assertTrue(svc.chat(alice, "一")["ok"])
+        self.assertTrue(svc.chat(alice, "二")["ok"])
+        with self.assertRaises(RateLimitedError):
+            svc.chat(alice, "三")
+        # 别的用户不受影响（按 user_id 隔离）
+        bob = users.create_user("bob-ratelimit")
+        self.assertTrue(svc.chat(bob, "一")["ok"])
 
     def test_session_cache_eviction(self) -> None:
         """回归：会话缓存超上限时淘汰空闲会话，防止内存无限增长。"""
