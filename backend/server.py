@@ -1,13 +1,17 @@
-"""多用户 HTTP 服务（FastAPI）。
+"""多用户 HTTP 服务（FastAPI）——表现层：只做协议适配，业务下沉 services。
 
 提供：
-- 用户管理：POST/GET/DELETE /v1/users
-- 对话：POST /v1/chat/{user_id}
-- 自主进化：POST /v1/evolution/{user_id}
+- 登录：POST /v1/auth/login（JSON body；GET 兼容保留但会把 token 写进访问日志，
+  前端已切 POST）+ /health
+- 用户管理：POST/GET/DELETE /v1/users（站长）
+- 对话：POST /v1/chat/{user_id}（per-user 限流 → 429）
+- 会话：ChatGPT 式多会话 CRUD + 搜索（PostgreSQL，未配置自动降级提示）
+- 进化 / 主动关怀 / 情绪 / 游戏中心 / 引导问卷 / 位置感知
 
 安全：
-- 若设置了 OMNISCIENT_API_TOKEN，所有接口要求 `Authorization: Bearer <token>`；
-- 用户沙箱按 users.py 隔离，不同用户数据互不可见。
+- 每用户 Bearer token 鉴权（A 的 token 打不开 B 的路径）；
+- Host 头校验阻断 CSRF/DNS rebinding（跨站请求带攻击者域名）；
+- 登录接口按来源 IP 限流（SlidingWindowRateLimiter）。
 
 运行：
     python backend/server.py --host 127.0.0.1 --port 8000
@@ -16,12 +20,11 @@
 from __future__ import annotations
 
 import argparse
-import re
-import secrets
+import logging
 import sys
-from contextlib import asynccontextmanager
 import threading
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -31,16 +34,24 @@ if _BACKEND_DIR not in sys.path:
 
 from config import getenv  # noqa: E402
 
+# root logger 级别交给 LOG_LEVEL（缺省 INFO）：uvicorn 默认 root=WARNING，
+# 会吞掉知识注入观测点等业务 INFO 日志（journalctl 里看不到 = 曾误判注入未生效）
+logging.basicConfig(
+    level=getenv("LOG_LEVEL", "INFO").upper() or "INFO",
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+
 try:
     from fastapi import Depends, FastAPI, HTTPException, Request
-    from fastapi.responses import FileResponse, JSONResponse
-    from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+    from fastapi.responses import FileResponse, JSONResponse, Response
     from pydantic import BaseModel, Field
 except ImportError:
     FastAPI = None  # type: ignore[assignment]
 
+from core.ratelimit import SlidingWindowRateLimiter  # noqa: E402
 from evolution import run_evolution_cycle  # noqa: E402
-from multi_user import MultiUserChatService  # noqa: E402
+from multi_user import MultiUserChatService, RateLimitedError  # noqa: E402
+from services.sediment import SedimentScheduler, SedimentService  # noqa: E402
 from users import (  # noqa: E402
     UserExistsError,
     UserNotFoundError,
@@ -118,8 +129,14 @@ def _staff_auth(request: Request) -> None:
 class UserCreate(BaseModel):
     user_id: str = Field(..., min_length=1, max_length=64)
     display_name: str = Field(default="", max_length=64)
-    auth_token: str | None = Field(default=None, max_length=128)
+    # 自定义 token 至少 16 位：站长期分发弱 token（如 "123"）是可预见的误用
+    auth_token: str | None = Field(default=None, max_length=128, min_length=16)
     is_staff: bool = Field(default=False)
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    token: str = Field(..., min_length=1, max_length=128)
 
 
 class ChatRequest(BaseModel):
@@ -165,6 +182,25 @@ class LocationReport(BaseModel):
     accuracy: float | None = Field(default=None, ge=0, le=100_000)
 
 
+class MemoryAdd(BaseModel):
+    """用户主动教 ohmo 记住一件事（记忆透明面板的"添加"）。"""
+
+    content: str = Field(..., min_length=1, max_length=500)
+
+
+class DailyMoodReq(BaseModel):
+    """每日心情报到（emoji 快选 key，见 daily_mood.PRESETS）。"""
+
+    mood: str = Field(..., pattern="^(great|good|calm|tired|irritated|down)$")
+    note: str = Field(default="", max_length=60)
+
+
+class SpeakReq(BaseModel):
+    """TTS 朗读请求。"""
+
+    text: str = Field(..., min_length=1, max_length=2000)
+
+
 app: FastAPI | None = None
 service: MultiUserChatService | None = None
 
@@ -172,112 +208,6 @@ service: MultiUserChatService | None = None
 def conversations_enabled() -> bool:
     """PG 会话存储是否可用。DATABASE_URL 未配置 → False，聊天走旧模式不受影响。"""
     return bool(getenv("DATABASE_URL", "").strip())
-
-
-def run_sediment(user, conv_id: str) -> dict[str, Any]:
-    """滚动摘要 + 事实提取（沉淀管线核心）。在后台线程执行。
-
-    - 摘要：旧半段消息（除最近 12 条）与已有摘要合并压缩为 ≤200 字。
-    - 事实：从本次沉淀窗口的新消息里提取稳定事实 → 记忆层候选。
-    LLM 用 DeepSeek（决策器同源）；无 key 时静默跳过。
-    """
-    import conversations as cv
-
-    conv = cv.get_conversation(conv_id, user.user_id)
-    if conv is None:
-        return {"ok": False, "reason": "conversation gone"}
-
-    api_key = getenv("DEEPSEEK_API_KEY", "")
-    result: dict[str, Any] = {"ok": True, "facts": [], "summaryUpdated": False}
-    if not api_key:
-        return {"ok": False, "reason": "no api key"}
-
-    from openai import OpenAI
-    base = getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")
-    model = getenv("CHAT_MODEL", "deepseek-chat")
-    client = OpenAI(api_key=api_key, base_url=base)
-
-    recent_n = int(getenv("CONTEXT_RECENT_MESSAGES", "12"))
-
-    def _chat(prompt_sys: str, body: str, max_tokens: int = 500) -> str:
-        import time as _t
-        _t0 = _t.monotonic()
-        r = client.chat.completions.create(
-            model=model,
-            messages=[{"role": "system", "content": prompt_sys},
-                      {"role": "user", "content": body}],
-            max_tokens=max_tokens,
-            temperature=0.3,
-        )
-        try:
-            import usage as usage_mod
-            _u = getattr(r, "usage", None)
-            usage_mod.record_usage(
-                user.user_id, "sediment", model=model,
-                prompt_tokens=int(getattr(_u, "prompt_tokens", 0) or 0),
-                completion_tokens=int(getattr(_u, "completion_tokens", 0) or 0),
-                latency_ms=int((_t.monotonic() - _t0) * 1000),
-                detail="rolling-summary-or-fact-extract",
-            )
-        except Exception:
-            pass
-        return (r.choices[0].message.content or "").strip()
-
-    # ---- 滚动摘要：取最近 recent_n 条之前的所有旧消息 ----
-    with cv.pool().connection() as conn:
-        old_rows = conn.execute(
-            """SELECT role, content FROM (
-                     SELECT id, role, content FROM messages
-                      WHERE conversation_id=%s ORDER BY id DESC OFFSET %s
-               ) old ORDER BY old.id ASC""",
-            (conv_id, recent_n),
-        ).fetchall()
-    old_text = "\n".join(f"{r['role']}: {str(r['content'])[:300]}" for r in old_rows)[:8000]
-
-    if old_text:
-        existing = f"已有摘要：\n{conv.summary}\n\n" if conv.summary else ""
-        try:
-            summary = _chat(
-                "你是会话摘要助手。把对话压缩为不超过200字的中文摘要，"
-                "保留关键事实、结论和未尽事项。直接输出摘要正文，不要任何前缀。",
-                f"{existing}新增对话：\n{old_text}",
-                max_tokens=400,
-            )
-            if summary:
-                cv.update_summary(conv_id, summary)
-                result["summaryUpdated"] = True
-        except Exception as exc:
-            print(f"[warn] 摘要生成失败: {exc}")
-
-    # ---- 事实提取：本轮沉淀窗口 = 距上次沉淀阈值点以来的新消息 ----
-    every_n = max(1, int(getenv("SEDIMENT_EVERY_USER_MSGS", "4")))
-    window_start = max(0, (cv.user_message_count(conv_id) // every_n) - 1) * every_n * 2 + 1
-    with cv.pool().connection() as conn:
-        win_rows = conn.execute(
-            """SELECT role, content FROM messages
-                WHERE conversation_id=%s AND id >= %s AND role IN ('user','assistant')
-                ORDER BY id ASC LIMIT 24""",
-            (conv_id, window_start),
-        ).fetchall()
-    win_text = "\n".join(f"{r['role']}: {str(r['content'])[:300]}" for r in win_rows)[:6000]
-    if win_text:
-        try:
-            raw = _chat(
-                "从对话中提取关于用户的稳定事实（喜好/职业/项目/习惯/关系等），"
-                '只输出 JSON 数组（最多3条字符串），没有则输出 []。'
-                '例：["用户在做全栈项目","用户偏好暗色界面"]',
-                win_text,
-                max_tokens=200,
-            )
-            import json as _json
-            m = re.search(r"\[[\s\S]*\]", raw)
-            if m:
-                facts = [str(x).strip() for x in _json.loads(m.group(0)) if str(x).strip()][:3]
-                added = cv.remember_facts(user.user_id, facts)
-                result["facts"] = added
-        except Exception as exc:
-            print(f"[warn] 事实提取失败: {exc}")
-    return result
 
 
 @asynccontextmanager
@@ -300,9 +230,17 @@ def build_app() -> FastAPI:
     if app is not None:
         return app
 
-    app = FastAPI(title="个人全知Agent", version="0.3.0", lifespan=_lifespan)
+    app = FastAPI(title="个人全知Agent", version="0.4.0", lifespan=_lifespan)
     service = MultiUserChatService()
-    security = HTTPBearer(auto_error=False)
+
+    # 成本/暴力猜测护栏：主对话每用户限流 + 登录每 IP 限流
+    chat_limiter = SlidingWindowRateLimiter(
+        int(getenv("CHAT_RATE_LIMIT_PER_MIN", "30")), 60.0
+    )
+    login_limiter = SlidingWindowRateLimiter(int(getenv("LOGIN_RATE_LIMIT_PER_MIN", "10")), 60.0)
+
+    # 沉淀触发器（业务流程在 services/sediment.py，这里只挂接）
+    sediment = SedimentScheduler(SedimentService())
 
     @app.middleware("http")
     async def _local_host_guard(request, call_next):
@@ -317,15 +255,30 @@ def build_app() -> FastAPI:
             )
         return await call_next(request)
 
-    @app.get("/v1/auth/login")
-    def login_probe(username: str = "", token: str = "") -> dict[str, Any]:
-        """登录探测：username + token 校验，成功返回用户身份（供前端进入）。"""
+    # ---------- 登录 ----------
+
+    def _login(username: str, token: str) -> dict[str, Any]:
         import users
+
         try:
             u = users.authenticate(username, token)
         except Exception:
             raise HTTPException(status_code=401, detail="用户名或 token 无效")
         return {"user_id": u.user_id, "display_name": u.display_name, "is_staff": u.is_staff}
+
+    @app.post("/v1/auth/login")
+    def login_post(payload: LoginRequest, request: Request) -> dict[str, Any]:
+        """登录探测（推荐）：token 走 JSON body，不进 URL/访问日志。"""
+        client_ip = request.client.host if request.client else "unknown"
+        allowed, retry_after = login_limiter.hit(client_ip)
+        if not allowed:
+            raise HTTPException(status_code=429, detail=f"尝试过于频繁，请 {max(1, int(retry_after))} 秒后再试")
+        return _login(payload.username, payload.token)
+
+    @app.get("/v1/auth/login")
+    def login_probe(username: str = "", token: str = "") -> dict[str, Any]:
+        """兼容旧前端的 GET 登录。注意：token 会进访问日志，尽快切 POST。"""
+        return _login(username, token)
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -422,33 +375,6 @@ def build_app() -> FastAPI:
 
     # ---------- 会话管理（PostgreSQL） ----------
 
-    _sediment_state: dict[str, float] = {}
-    _sediment_lock = threading.Lock()
-    SEDIMENT_COOLDOWN = 60.0  # 秒；与 insight 端点同策略，防刷 LLM
-
-    def _maybe_sediment_async(user, conv_id: str) -> None:
-        """每 N 条用户消息且冷却已过 → 后台线程跑滚动摘要+事实提取。"""
-        try:
-            import conversations as cv
-            if not cv.should_sediment(conv_id):
-                return
-        except Exception:
-            return
-        now = time.monotonic()
-        with _sediment_lock:
-            last = _sediment_state.get(conv_id, 0.0)
-            if now - last < SEDIMENT_COOLDOWN:
-                return
-            _sediment_state[conv_id] = now
-
-        def _job() -> None:
-            try:
-                run_sediment(user, conv_id)
-            except Exception as exc:
-                print(f"[warn] 沉淀任务失败(conv={conv_id}): {exc}")
-
-        threading.Thread(target=_job, daemon=True, name=f"sediment-{conv_id[:8]}").start()
-
     @app.get("/v1/conversations/{user_id}")
     def list_conversations_endpoint(user_id: str, limit: int = 100, _: None = Depends(_auth)) -> list[dict[str, Any]]:
         try:
@@ -520,8 +446,7 @@ def build_app() -> FastAPI:
 
         if not cv.delete_conversation(conv_id, user_id):
             raise HTTPException(status_code=404, detail="会话不存在或无权访问")
-        with _sediment_lock:
-            _sediment_state.pop(conv_id, None)
+        sediment.forget(conv_id)
         return {"ok": True}
 
     @app.post("/v1/chat/{user_id}")
@@ -555,8 +480,17 @@ def build_app() -> FastAPI:
         # 自动标题候选（首条用户消息）
         title_candidate = payload.message.strip().replace("\n", " ")[:20]
 
+        allowed, retry_after = chat_limiter.hit(user.user_id)
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail=f"消息发得太快啦，歇 {max(1, int(retry_after))} 秒再说",
+            )
+
         try:
             result = service.chat(user, payload.message)
+        except RateLimitedError as exc:
+            raise HTTPException(status_code=429, detail=str(exc))
         except Exception:
             # 通用对话异常——不把内部细节（路径/密钥/LLM 原始报错）回给客户端
             raise HTTPException(status_code=502, detail="对话服务暂时不可用，请稍后再试")
@@ -580,7 +514,7 @@ def build_app() -> FastAPI:
                     result["convTitle"] = title_candidate
                 result["convId"] = conv_id
                 # 每 N 条用户消息触发一次后台总结沉淀（不阻塞响应；有冷却防刷）
-                _maybe_sediment_async(user, conv_id)
+                sediment.maybe_run_async(user, conv_id, should_sediment=cv.should_sediment)
             except Exception as exc:
                 print(f"[warn] 会话落库失败: {exc}")
         return result
@@ -625,7 +559,8 @@ def build_app() -> FastAPI:
         from users import read_session_log
 
         limit = max(1, min(limit, 500))
-        rows = read_session_log(user)
+        # 只读末尾即可：该端点本就只取最近 limit 条（日志可无限增长，别全量读）
+        rows = read_session_log(user, tail=max(limit * 2, 200))
         return {"user_id": user.user_id, "total": len(rows), "messages": rows[-limit:]}
 
     @app.get("/v1/mood/{user_id}")
@@ -670,7 +605,7 @@ def build_app() -> FastAPI:
         """终局洞察：后台生成 → 写入 rps.jsonl 与 outbox（聊天里可见）。"""
         try:
             import proactive
-            from users import user_lock
+            from users import lock_home
 
             key = getenv("DEEPSEEK_API_KEY")
             if not key:
@@ -679,7 +614,7 @@ def build_app() -> FastAPI:
             text = generate_insight(record, persona, key)
             if not text:
                 return
-            with user_lock(user):
+            with lock_home(user.home):
                 _game_for(user.user_id, user.home).log_event(
                     {"type": "insight", "match_id": record.get("match_id"), "content": text}
                 )
@@ -761,7 +696,7 @@ def build_app() -> FastAPI:
             import proactive
             from games.insight import generate_game_insight
             from games.store import append_event, last_end_record
-            from users import user_lock
+            from users import lock_home
 
             key = getenv("DEEPSEEK_API_KEY")
             if not key:
@@ -773,7 +708,7 @@ def build_app() -> FastAPI:
             text = generate_game_insight(game, record, persona, key)
             if not text:
                 return
-            with user_lock(user):
+            with lock_home(user.home):
                 append_event(user.home, game, "insight", {"match_note": text})
                 proactive.append_outbox(user.home, "game_insight", text)
         except Exception:
@@ -858,6 +793,221 @@ def build_app() -> FastAPI:
         import onboarding
 
         return onboarding.skip(user.home)
+
+    # ---------- 记忆透明面板（"ohmo 记得你什么"，用户可看可删可教） ----------
+
+    @app.get("/v1/memory/{user_id}")
+    def memory_list(user_id: str, _: None = Depends(_auth)) -> dict[str, Any]:
+        try:
+            user = get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        from adapters.factory import get_memory_store
+
+        entries = get_memory_store().list_entries(user.home)
+        return {
+            "user_id": user.user_id,
+            "entries": [
+                {"title": e.title, "content": e.content, "updatedAt": e.updated_at}
+                for e in entries
+            ],
+        }
+
+    @app.post("/v1/memory/{user_id}", status_code=201)
+    def memory_add(user_id: str, payload: MemoryAdd, _: None = Depends(_auth)) -> dict[str, Any]:
+        """用户亲口教 ohmo 记住一件事（走与沉淀事实同一记忆层）。"""
+        try:
+            user = get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        from adapters.factory import get_memory_store
+        from core.ports import MemoryUnavailable
+
+        content = payload.content.strip()
+        title = (content[:18] + "…") if len(content) > 18 else content
+        try:
+            added = get_memory_store().add(user.home, title, content)
+        except MemoryUnavailable as exc:
+            raise HTTPException(status_code=503, detail=f"记忆组件不可用：{exc}")
+        return {"ok": True, "added": added, "title": title}
+
+    @app.delete("/v1/memory/{user_id}/{title}")
+    def memory_delete(user_id: str, title: str, _: None = Depends(_auth)) -> dict[str, Any]:
+        """删掉一条记忆（被遗忘权）；删后 ohmo 不再记得这件事。"""
+        try:
+            user = get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        from adapters.factory import get_memory_store
+
+        if not get_memory_store().delete(user.home, title):
+            raise HTTPException(status_code=404, detail="这条记忆不存在（可能已删除）")
+        return {"ok": True, "deleted": title}
+
+    # ---------- 事件型主动关怀（用户提到的未来事件） ----------
+
+    @app.get("/v1/events/{user_id}")
+    def events_list(user_id: str, _: None = Depends(_auth)) -> dict[str, Any]:
+        try:
+            user = get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if not conversations_enabled():
+            raise HTTPException(status_code=503, detail="事件记忆未启用（未配置 DATABASE_URL）")
+        import user_events
+
+        return {"user_id": user.user_id, "events": user_events.upcoming(user.user_id)}
+
+    @app.delete("/v1/events/{user_id}/{event_id}")
+    def event_finish(user_id: str, event_id: int, _: None = Depends(_auth)) -> dict[str, Any]:
+        """用户确认事件完成/取消（此后不再提醒）。"""
+        try:
+            user = get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if not conversations_enabled():
+            raise HTTPException(status_code=503, detail="事件记忆未启用（未配置 DATABASE_URL）")
+        import user_events
+
+        if not user_events.finish(user.user_id, event_id):
+            raise HTTPException(status_code=404, detail="该事件不存在或已完结")
+        return {"ok": True}
+
+    # ---------- 每日心情报到（用户自评，非 ohmo 情绪） ----------
+
+    @app.post("/v1/daily-mood/{user_id}")
+    def daily_mood_report(user_id: str, payload: DailyMoodReq,
+                          _: None = Depends(_auth)) -> dict[str, Any]:
+        """今天的心情一键报到（一天一条，重报即改口）。"""
+        try:
+            user = get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if not conversations_enabled():
+            raise HTTPException(status_code=503, detail="心情报到未启用（未配置 DATABASE_URL）")
+        import daily_mood
+
+        entry = daily_mood.set_mood(user.user_id, payload.mood, payload.note)
+        if entry is None:
+            raise HTTPException(status_code=400, detail="未知的心情选项")
+        return {"ok": True, "today": entry}
+
+    @app.get("/v1/daily-mood/{user_id}")
+    def daily_mood_history(user_id: str, days: int = 14,
+                           _: None = Depends(_auth)) -> dict[str, Any]:
+        """最近 N 天的报到记录（画心情曲线）。"""
+        try:
+            user = get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if not conversations_enabled():
+            raise HTTPException(status_code=503, detail="心情报到未启用（未配置 DATABASE_URL）")
+        import daily_mood
+
+        return {
+            "user_id": user.user_id,
+            "days": daily_mood.recent(user.user_id, days),
+            "today": daily_mood.today_entry(user.user_id),
+        }
+
+    # ---------- 语音（ASR 输入 + TTS 朗读；OpenAI 兼容音频接口，未配置 503） ----------
+
+    _AUDIO_EXT = {
+        "audio/webm": ".webm", "audio/mp4": ".m4a", "audio/mpeg": ".mp3",
+        "audio/mp3": ".mp3", "audio/wav": ".wav", "audio/x-wav": ".wav",
+        "audio/ogg": ".ogg", "audio/aac": ".aac",
+    }
+
+    @app.get("/v1/voice/{user_id}/config")
+    def voice_config(user_id: str, _: None = Depends(_auth)) -> dict[str, Any]:
+        try:
+            get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        import voice
+
+        return {"asr": voice.asr_available(), "tts": voice.tts_available()}
+
+    @app.post("/v1/voice/{user_id}/transcribe")
+    async def voice_transcribe(user_id: str, request: Request,
+                               _: None = Depends(_auth)) -> dict[str, Any]:
+        """录音字节（原始 body）→ 文本。音频只做转发识别，不落盘。"""
+        try:
+            get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        import voice
+
+        if not voice.asr_available():
+            raise HTTPException(status_code=503, detail="语音识别未启用（未配置 VOICE_ASR_API_KEY）")
+        allowed, retry_after = chat_limiter.hit(user_id)
+        if not allowed:
+            raise HTTPException(status_code=429, detail=f"操作太频繁，歇 {max(1, int(retry_after))} 秒")
+        body = await request.body()
+        if not body:
+            raise HTTPException(status_code=400, detail="没有收到录音")
+        content_type = (request.headers.get("content-type") or "audio/webm").split(";")[0].strip()
+        ext = _AUDIO_EXT.get(content_type, ".webm")
+        from starlette.concurrency import run_in_threadpool
+
+        try:
+            text = await run_in_threadpool(
+                voice.transcribe_bytes, body, f"audio{ext}", content_type
+            )
+        except voice.VoiceUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception:
+            raise HTTPException(status_code=502, detail="语音识别暂时不可用，请稍后再试")
+        return {"text": text}
+
+    @app.post("/v1/voice/{user_id}/speak")
+    async def voice_speak(user_id: str, payload: SpeakReq,
+                          _: None = Depends(_auth)) -> Any:
+        """文本 → mp3 音频流（朗读 ohmo 的回复）。"""
+        try:
+            get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        import voice
+
+        if not voice.tts_available():
+            raise HTTPException(status_code=503, detail="朗读未启用（未配置 VOICE_TTS_API_KEY）")
+        allowed, retry_after = chat_limiter.hit(user_id)
+        if not allowed:
+            raise HTTPException(status_code=429, detail=f"操作太频繁，歇 {max(1, int(retry_after))} 秒")
+        from starlette.concurrency import run_in_threadpool
+
+        try:
+            data = await run_in_threadpool(voice.synthesize, payload.text)
+        except voice.VoiceUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception:
+            raise HTTPException(status_code=502, detail="语音合成暂时不可用，请稍后再试")
+        return Response(content=data, media_type="audio/mpeg")
 
     # ---------- 位置感知（模块六完整版；显式开启 + 粗化网格存储） ----------
 

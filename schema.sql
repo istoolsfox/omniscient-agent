@@ -25,6 +25,14 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_conv_user ON conversations(user_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conversation_id, id);
 
+-- 沉淀水位线：记录每个会话"事实提取已处理到的消息 id"，
+-- 沉淀窗口 = (last_msg_id, 快照末尾]，与"每条用户消息几行"无关（services/sediment.py）
+CREATE TABLE IF NOT EXISTS sediment_state (
+  conversation_id UUID PRIMARY KEY,
+  last_msg_id BIGINT NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- LLM 用量审计（管理后台统计）
 CREATE TABLE IF NOT EXISTS llm_usage (
   id UUID PRIMARY KEY,
@@ -58,4 +66,34 @@ CREATE TABLE IF NOT EXISTS location_labels (
   grid TEXT PRIMARY KEY,
   label TEXT NOT NULL DEFAULT '',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- 事件型主动关怀：用户在聊天里提到的未来事件（面试/搬家/考试…），
+-- 沉淀管线提取写入，proactive 守护在当天/前一晚各提醒一次（backend/user_events.py）
+CREATE TABLE IF NOT EXISTS user_events (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  event_text TEXT NOT NULL,            -- "面试" / "搬家"（≤60字）
+  event_date DATE NOT NULL,            -- 事件发生的本地日期
+  reminded_eve BOOLEAN NOT NULL DEFAULT FALSE,   -- 前一晚（≥20点）已提醒
+  reminded_day BOOLEAN NOT NULL DEFAULT FALSE,   -- 当天已提醒
+  done BOOLEAN NOT NULL DEFAULT FALSE,           -- 用户确认完成/取消，或日期已过自动完结
+  source TEXT NOT NULL DEFAULT 'sediment',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (user_id, event_text, event_date)       -- 反复聊同一件事只存一条
+);
+CREATE INDEX IF NOT EXISTS idx_user_events ON user_events(user_id, event_date);
+
+-- 每日心情报到（用户自评，非 ohmo 情绪）：一天一条可覆盖更新，
+-- valence/energy 用 Russell 环状模型坐标（backend/daily_mood.py）
+CREATE TABLE IF NOT EXISTS mood_logs (
+  user_id TEXT NOT NULL,
+  day DATE NOT NULL,
+  valence REAL NOT NULL,               -- -1 低落 ~ +1 愉悦
+  energy REAL NOT NULL,                -- 0 疲惫 ~ 1 兴奋
+  mood TEXT NOT NULL DEFAULT '',       -- 象限命名，如"开心"/"烦躁"
+  note TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, day)
 );

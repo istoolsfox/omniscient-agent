@@ -646,6 +646,119 @@ textarea::placeholder { color: var(--text-3); }
 .av-muted { opacity: .55; }
 .av-back { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 16px; cursor: pointer; opacity: .75; font-size: 13px; }
 .av-back:hover { opacity: 1; }
+
+/* ---------- 记忆透明面板（ohmo 记得你什么） & 每日心情报到 ---------- */
+.mem-card {
+  width: min(480px, calc(100vw - 40px)); max-height: min(660px, calc(100vh - 60px));
+  background: var(--panel-solid); border: 1px solid var(--line); border-radius: 20px;
+  padding: 22px 22px 18px; display: flex; flex-direction: column; text-align: left;
+  animation: rise .35s var(--ease-out) both;
+}
+.mem-head { display: flex; align-items: center; justify-content: space-between; }
+.mem-head b { font-size: 16.5px; letter-spacing: -.01em; }
+.mem-x { width: 28px; height: 28px; border-radius: 9px; border: 1px solid var(--line); background: var(--panel-in); color: var(--text-2); cursor: pointer; }
+.mem-sub { font-size: 12px; color: var(--text-3); line-height: 1.65; margin: 6px 0 14px; }
+.mem-add { display: flex; gap: 8px; margin-bottom: 14px; }
+.mem-add input {
+  flex: 1; min-width: 0; padding: 10px 13px; border-radius: 12px;
+  border: 1px solid var(--line); background: var(--panel-in); color: var(--text); font-size: 13.5px;
+}
+.mem-add input:focus { outline: none; border-color: rgba(120, 116, 250, .6); }
+.mem-add button {
+  padding: 0 16px; border-radius: 12px; border: none; cursor: pointer; color: #fff; font-size: 13.5px;
+  background: linear-gradient(135deg, var(--acc-a), var(--acc-b));
+}
+.mem-list { overflow-y: auto; display: flex; flex-direction: column; gap: 8px; min-height: 48px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.mem-item {
+  position: relative; padding: 10px 34px 10px 12px; border: 1px solid var(--line);
+  background: var(--panel-in); border-radius: 12px; font-size: 13.5px; line-height: 1.6;
+}
+.mem-item .mt { font-weight: 650; margin-right: 4px; }
+.mem-item .mc { color: var(--text-2); }
+.mem-item .mdel {
+  position: absolute; top: 8px; right: 8px; width: 20px; height: 20px; border-radius: 7px;
+  border: none; background: transparent; color: var(--text-3); cursor: pointer; font-size: 12px;
+}
+.mem-item .mdel:hover { color: #ef6a6a; background: rgba(239, 106, 106, .12); }
+.mem-empty { padding: 12px 4px; font-size: 12.5px; color: var(--text-3); }
+.mem-sec { margin: 16px 0 8px; font-size: 12px; font-weight: 650; color: var(--text-3); letter-spacing: .04em; }
+.mem-ev {
+  display: flex; align-items: center; gap: 10px; padding: 9px 12px; margin-bottom: 6px;
+  border: 1px dashed var(--line); border-radius: 12px; font-size: 13px;
+}
+.mem-ev .d { font-weight: 650; white-space: nowrap; }
+.mem-ev .done {
+  margin-left: auto; border: 1px solid var(--line); background: transparent; color: var(--text-3);
+  font-size: 11.5px; padding: 4px 9px; border-radius: 8px; cursor: pointer; white-space: nowrap;
+}
+.mem-ev .done:hover { color: var(--text); }
+.mood-card {
+  width: min(400px, calc(100vw - 40px));
+  background: var(--panel-solid); border: 1px solid var(--line); border-radius: 20px;
+  padding: 22px 22px 18px; text-align: center;
+  animation: rise .35s var(--ease-out) both;
+}
+.mood-card h3 { margin: 2px 0 2px; font-size: 18px; letter-spacing: -.01em; }
+.mood-sub { font-size: 12.5px; color: var(--text-3); margin: 0; }
+.mood-row { display: flex; gap: 7px; margin: 16px 0 4px; }
+.mood-row button {
+  flex: 1; aspect-ratio: 1; font-size: 23px; line-height: 1; border-radius: 14px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--panel-in); transition: transform .15s var(--ease-out), border-color .15s, background .15s;
+}
+.mood-row button:hover { transform: translateY(-2px); }
+.mood-row button.sel { border-color: rgba(120, 116, 250, .75); background: rgba(120, 116, 250, .14); transform: translateY(-2px); box-shadow: 0 6px 14px -8px rgba(104, 98, 250, .6); }
+.mood-note {
+  width: 100%; box-sizing: border-box; margin-top: 10px; padding: 10px 13px; border-radius: 12px;
+  border: 1px solid var(--line); background: var(--panel-in); color: var(--text); font-size: 13.5px;
+}
+.mood-note:focus { outline: none; border-color: rgba(120, 116, 250, .6); }
+.mood-save {
+  margin-top: 12px; width: 100%; padding: 11px; border: none; border-radius: 12px; cursor: pointer;
+  color: #fff; font-size: 14px; font-weight: 600;
+  background: linear-gradient(135deg, var(--acc-a), var(--acc-b));
+}
+.mood-save:disabled { opacity: .55; cursor: default; }
+.mood-chart { margin-top: 14px; }
+.mood-chart svg { width: 100%; height: auto; display: block; }
+.mood-cap { font-size: 11px; color: var(--text-3); margin-top: 4px; }
+
+/* ---------- 语音输入 & 朗读 & 危机求助卡片 ---------- */
+.mic {
+  width: 40px; height: 40px; border-radius: 50%; flex: none; display: grid; place-items: center;
+  color: var(--text-2); background: var(--panel-in); border: 1px solid var(--line); cursor: pointer;
+  transition: all .2s var(--ease-out);
+}
+.mic svg { width: 18px; height: 18px; }
+.mic:hover { color: var(--text); }
+.mic.rec {
+  color: #fff; border-color: transparent;
+  background: linear-gradient(135deg, #ef6a6a, #f47174);
+  animation: micPulse 1.4s ease-out infinite;
+}
+@keyframes micPulse {
+  0% { box-shadow: 0 0 0 0 rgba(239, 106, 106, .45); }
+  70% { box-shadow: 0 0 0 12px rgba(239, 106, 106, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(239, 106, 106, 0); }
+}
+.bubble .speak {
+  display: inline-flex; align-items: center; gap: 4px; margin: 6px 0 0 2px;
+  padding: 3px 8px; border-radius: 8px; border: none; background: transparent;
+  color: inherit; opacity: .42; cursor: pointer; font-size: 11px;
+  transition: opacity .15s ease, background .15s ease;
+}
+.bubble .speak svg { width: 13px; height: 13px; }
+.bubble .speak:hover { opacity: .95; background: rgba(127, 127, 127, .14); }
+.bubble .speak.playing { opacity: 1; color: var(--acc-b); animation: micPulse 1.4s ease-out infinite; }
+.row.ai .bubble.crisis-card {
+  border: 1px solid rgba(244, 113, 116, .42);
+  background: linear-gradient(160deg, rgba(244, 113, 116, .10), rgba(139, 92, 246, .08));
+}
+.crisis-card > b { display: block; margin-bottom: 8px; }
+.cr-line { display: flex; align-items: baseline; gap: 8px; padding: 3px 0; font-size: 13.5px; }
+.cr-line b { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cr-line span { opacity: .75; font-size: 12.5px; }
+.cr-note { display: block; margin-top: 8px; font-size: 12.5px; opacity: .8; }
+
 </style>
 </head>
 <body>
@@ -688,6 +801,12 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
     <button class="icon-btn" id="geoBtn" aria-label="位置感知" title="位置感知（默认关闭 · 只存约1公里网格 · 可一键清除）">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-6.8-5.4-6.8-10.2a6.8 6.8 0 1 1 13.6 0C18.8 15.6 12 21 12 21z"/><circle cx="12" cy="10.6" r="2.4"/></svg>
     </button>
+    <button class="icon-btn" id="memBtn" aria-label="ohmo 的记忆" title="ohmo 记得你什么 · 可删除、可纠正">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6.5C10.4 4.9 8.2 4 5.5 4H3v14h3c2.5 0 4.6.8 6 2.2 1.4-1.4 3.5-2.2 6-2.2h3V4h-2.5c-2.7 0-4.9.9-6.5 2.5z"/><path d="M12 6.5V20"/></svg>
+    </button>
+    <button class="icon-btn" id="moodBtn" aria-label="心情报到" title="今天心情如何？一天一报，ohmo 会懂你的节奏">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M12 20.5s-7.6-4.7-9.3-9.2C1.5 8 3.6 4.9 6.9 4.9c2.2 0 3.9 1.2 5.1 3 1.2-1.8 2.9-3 5.1-3 3.3 0 5.4 3.1 4.2 6.4-1.7 4.5-9.3 9.2-9.3 9.2z"/></svg>
+    </button>
     <button class="icon-btn" id="gameBtn" aria-label="玩游戏" title="和 ohmo 玩一局">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 12h4M8 10v4M15 13h.01M18 11h.01"/><rect x="2.5" y="7" width="19" height="10" rx="5"/><path d="M12 7v-1.5a1.5 1.5 0 0 1 1.5-1.5h2"/></svg>
     </button>
@@ -708,6 +827,9 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
     <div class="composer-wrap">
       <div class="err-bar" id="errBar" role="alert"></div>
       <div class="composer">
+        <button class="mic" id="micBtn" aria-label="语音输入" title="语音输入（点一下说话，说完再点一下）" style="display:none">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7"/></svg>
+        </button>
         <textarea id="input" rows="1" placeholder="说点什么…" aria-label="消息输入框"></textarea>
         <button class="send" id="sendBtn" aria-label="发送" disabled>
           <svg viewBox="0 0 24 24" fill="currentColor"><path d="M3.4 20.6 21.8 12 3.4 3.4l-.01 6.69L15 12 3.39 13.91z"/></svg>
@@ -792,6 +914,7 @@ const stream = $("#stream"), input = $("#input"), sendBtn = $("#sendBtn"),
       statusEl = $("#status"), statusText = $("#statusText"), avatar = $("#avatar"),
       errBar = $("#errBar"), scroller = $("#scroller");
 let USER = null, pending = false, proactiveOffset = null;
+const VOICE = { asr: false, tts: false };   // 语音可用性（boot 时向后端探测）
 
 /* ---------- 登录 / 身份 ---------- */
 const AUTH_KEY = "ohmo_auth";   // {username, token, is_staff}
@@ -807,7 +930,12 @@ function showLogin() {
 function hideLogin() { $("#loginMask").style.display = "none"; }
 
 async function doLogin(username, token) {
-  const r = await fetch(`/v1/auth/login?username=${encodeURIComponent(username)}&token=${encodeURIComponent(token)}`);
+  // POST body：token 不进 URL（GET 版的 token 会被访问日志/浏览器历史留痕）
+  const r = await fetch("/v1/auth/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username, token })
+  });
   if (!r.ok) throw new Error("用户名或 token 无效");
   const info = await r.json();
   setAuth({ username: info.user_id, token, is_staff: info.is_staff });
@@ -992,6 +1120,14 @@ function addMsg(role, text, ts, cls = "") {
     </svg></div>` + inner;
   row.innerHTML = inner;
   if (ts) row.querySelector(".bubble").title = new Date(ts).toLocaleString();
+  if (role === "ai" && VOICE.tts && text) {
+    const sp = document.createElement("button");
+    sp.className = "speak"; sp.title = "朗读这条"; sp.setAttribute("aria-label", "朗读这条");
+    sp.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6.5 9H3v6h3.5L11 19V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12"/></svg>朗读`;
+    sp.dataset.text = text;
+    sp.addEventListener("click", () => speak(sp));
+    row.querySelector(".bubble").appendChild(sp);
+  }
   stream.appendChild(row);
   scrollDown(role === "me");
   return row;
@@ -1087,6 +1223,7 @@ async function send(raw) {
       if (!stream.querySelector(".row")) convRefresh();
     }
     if (CONV_ID) { setTimeout(convRefresh, 60); }
+    if (res.crisis && res.crisis.level === "high") showCrisisCard(res.crisis.resources);
     if (res.decision === "listening") { hideTyping(); setListening(res.pending || 1); }
     else if (res.decision === "nudge") {
       hideTyping();
@@ -2355,13 +2492,324 @@ $("#geoBtn").addEventListener("click", () => {
   localStorage.getItem(GEO_KEY) ? disableGeo() : enableGeo();
 });
 
+/* ---------- 危机求助卡片（安全底线：热线绝不依赖 LLM 自觉说出） ---------- */
+function showCrisisCard(resources) {
+  const lines = (resources && resources.length ? resources : [
+    { contact: "12356", name: "全国统一心理援助热线", hours: "24小时" },
+    { contact: "120 / 110", name: "急救 / 报警", hours: "有紧急危险时" },
+  ]).map((r) => `
+    <div class="cr-line"><b>${esc(r.contact)}</b><span>${esc(r.name)}${r.hours ? " · " + esc(r.hours) : ""}</span></div>`).join("");
+  const row = document.createElement("div");
+  row.className = "row ai";
+  row.innerHTML = `
+    <div class="msg-avatar"><svg viewBox="0 0 36 36" aria-hidden="true">
+      <circle cx="18" cy="18" r="15" fill="#fff" opacity=".95"/>
+      <circle cx="13" cy="15.5" r="2.1" fill="#5b64f0"/><circle cx="23" cy="15.5" r="2.1" fill="#5b64f0"/>
+      <path d="M12.5 22.5q5.5 4.4 11 0" stroke="#5b64f0" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg></div>
+    <div class="bubble crisis-card">
+      <b>此刻撑不住的话，这些电话随时都有人在</b>
+      ${lines}
+      <span class="cr-note">你不用一个人扛。我也在这儿，一直在。</span>
+    </div>`;
+  stream.appendChild(row);
+  scrollDown(true);
+}
+
+/* ---------- 语音：麦克风输入 + 气泡朗读（后端探测可用性，未配置即隐藏） ---------- */
+let recorder = null, recChunks = [], curAudio = null, curSpeakBtn = null;
+
+function loadVoiceConfig() {
+  if (!USER) return;
+  api(`/v1/voice/${USER.user_id}/config`)
+    .then((c) => {
+      VOICE.asr = !!c.asr; VOICE.tts = !!c.tts;
+      $("#micBtn").style.display = VOICE.asr ? "grid" : "none";
+    })
+    .catch(() => { $("#micBtn").style.display = "none"; });
+}
+
+function stopSpeak() {
+  if (curAudio) { curAudio.pause(); URL.revokeObjectURL(curAudio.src); }
+  curAudio = null;
+  if (curSpeakBtn) curSpeakBtn.classList.remove("playing");
+  curSpeakBtn = null;
+}
+
+async function speak(btn) {
+  if (!USER) return;
+  if (curSpeakBtn === btn) { stopSpeak(); return; }
+  stopSpeak();
+  btn.classList.add("playing");
+  curSpeakBtn = btn;
+  try {
+    const r = await fetch(`/v1/voice/${USER.user_id}/speak`, {
+      method: "POST",
+      headers: { ...apiHeaders(), "Content-Type": "application/json" },
+      body: JSON.stringify({ text: btn.dataset.text || "" })
+    });
+    if (r.status === 401) { clearAuth(); showLogin(); return; }
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "合成失败");
+    const blob = await r.blob();
+    curAudio = new Audio(URL.createObjectURL(blob));
+    curAudio.onended = () => { if (curSpeakBtn === btn) stopSpeak(); };
+    await curAudio.play();
+  } catch (e) {
+    showErr(`朗读失败：${e.message}`);
+    if (curSpeakBtn === btn) stopSpeak();
+  }
+}
+
+function toggleRecord() {
+  if (recorder && recorder.state === "recording") { recorder.stop(); return; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
+    showErr("这个浏览器不支持录音"); return;
+  }
+  navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
+    recChunks = [];
+    const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm" : "";
+    recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    recorder.ondataavailable = (e) => { if (e.data && e.data.size) recChunks.push(e.data); };
+    recorder.onstop = () => {
+      stream.getTracks().forEach((t) => t.stop());
+      $("#micBtn").classList.remove("rec");
+      if (!pending) setStatus("", "在线");
+      const blob = new Blob(recChunks, { type: recorder.mimeType || "audio/webm" });
+      if (blob.size < 2000) { showErr("好像没录到声音，再试一次？"); return; }
+      transcribeBlob(blob);
+    };
+    recorder.start();
+    $("#micBtn").classList.add("rec");
+    setStatus("listen", "在听你说…说完再点一下麦克风");
+  }).catch(() => showErr("没有获得麦克风授权"));
+}
+
+async function transcribeBlob(blob) {
+  setStatus("busy", "在听写…");
+  try {
+    const r = await fetch(`/v1/voice/${USER.user_id}/transcribe`, {
+      method: "POST",
+      headers: { ...apiHeaders(), "Content-Type": blob.type || "audio/webm" },
+      body: blob
+    });
+    if (r.status === 401) { clearAuth(); showLogin(); return; }
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "识别失败");
+    const d = await r.json();
+    if (d.text) {
+      input.value = (input.value ? input.value + " " : "") + d.text;
+      input.dispatchEvent(new Event("input"));
+    }
+  } catch (e) {
+    showErr(`听写失败：${e.message}`);
+  } finally {
+    if (!pending) setStatus("", "在线");
+    input.focus();
+  }
+}
+$("#micBtn").addEventListener("click", toggleRecord);
+
+/* ---------- 记忆透明面板（ohmo 记得你什么 · 可删可教） ---------- */
+async function openMemoryPanel() {
+  if (!USER) return;
+  removeEl(document.querySelector(".mem-mask"));
+  const mask = document.createElement("div");
+  mask.className = "ob-mask mem-mask";
+  mask.innerHTML = `
+    <div class="mem-card">
+      <div class="mem-head">
+        <b>ohmo 记得你的事</b>
+        <button class="mem-x" aria-label="关闭">✕</button>
+      </div>
+      <p class="mem-sub">这些是聊天和游戏里慢慢沉淀的印象，说错的地方删掉再重新告诉他就好——删掉他就真的忘了。</p>
+      <div class="mem-add">
+        <input id="memAddIn" maxlength="200" placeholder="教他记住一件事，如：我对芒果过敏">
+        <button id="memAddBtn">记住</button>
+      </div>
+      <div class="mem-list" id="memList"><div class="mem-empty">加载中…</div></div>
+      <div id="memEventSec"></div>
+    </div>`;
+  document.body.appendChild(mask);
+  mask.addEventListener("click", (e) => { if (e.target === mask) mask.remove(); });
+  mask.querySelector(".mem-x").addEventListener("click", () => mask.remove());
+
+  const listEl = mask.querySelector("#memList");
+  const renderList = (entries) => {
+    listEl.innerHTML = entries.length
+      ? entries.map((m) => `
+        <div class="mem-item">
+          <span class="mt">${esc(m.title)}</span><span class="mc">${esc(m.content)}</span>
+          <button class="mdel" data-t="${esc(m.title)}" title="让 ohmo 忘了这条">✕</button>
+        </div>`).join("")
+      : `<div class="mem-empty">还没有记忆。多聊聊，他就会开始记住你。</div>`;
+    listEl.querySelectorAll(".mdel").forEach((b) => b.addEventListener("click", async () => {
+      if (!confirm("删掉这条记忆？ohmo 以后不会再提这件事。")) return;
+      try {
+        await api(`/v1/memory/${USER.user_id}/${encodeURIComponent(b.dataset.t)}`, { method: "DELETE" });
+        await memRefresh();
+      } catch (e) { showErr(`删除失败：${e.message}`); }
+    }));
+  };
+  const memRefresh = async () => {
+    try {
+      const d = await api(`/v1/memory/${USER.user_id}`);
+      renderList(d.entries || []);
+    } catch (e) {
+      listEl.innerHTML = `<div class="mem-empty">加载失败：${esc(e.message)}</div>`;
+    }
+  };
+  mask.querySelector("#memAddBtn").addEventListener("click", async () => {
+    const inEl = mask.querySelector("#memAddIn");
+    const text = inEl.value.trim();
+    if (!text) return;
+    try {
+      await api(`/v1/memory/${USER.user_id}`, { method: "POST", body: JSON.stringify({ content: text }) });
+      inEl.value = "";
+      await memRefresh();
+    } catch (e) { showErr(`没记住：${e.message}`); }
+  });
+  mask.querySelector("#memAddIn").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) mask.querySelector("#memAddBtn").click();
+  });
+  memRefresh();
+
+  // 快要发生的事（事件型主动关怀的数据；PG 未启用时整段隐藏）
+  try {
+    const ev = await api(`/v1/events/${USER.user_id}`);
+    const events = ev.events || [];
+    if (events.length) {
+      const sec = mask.querySelector("#memEventSec");
+      const cn = (d) => { const t = new Date(d + "T00:00:00"); return `${t.getMonth() + 1}月${t.getDate()}日`; };
+      sec.innerHTML = `<div class="mem-sec">快要发生的事</div>` + events.map((e2) => `
+        <div class="mem-ev">
+          <span class="d">${cn(e2.date)}</span><span>${esc(e2.text)}</span>
+          <button class="done" data-id="${e2.id}">完事了</button>
+        </div>`).join("");
+      sec.querySelectorAll(".done").forEach((b) => b.addEventListener("click", async () => {
+        try {
+          await api(`/v1/events/${USER.user_id}/${b.dataset.id}`, { method: "DELETE" });
+          b.closest(".mem-ev").remove();
+          if (!sec.querySelector(".mem-ev")) sec.innerHTML = "";
+        } catch { showErr("操作失败"); }
+      }));
+    }
+  } catch { /* 未配置 PG / 无事件：不展示 */ }
+}
+$("#memBtn").addEventListener("click", openMemoryPanel);
+
+/* ---------- 每日心情报到（一键 + 14 天曲线） ---------- */
+const MOOD_OPTS = [
+  { key: "great", emoji: "😄", label: "开心" },
+  { key: "good", emoji: "🙂", label: "不错" },
+  { key: "calm", emoji: "😌", label: "平静" },
+  { key: "tired", emoji: "😪", label: "疲惫" },
+  { key: "irritated", emoji: "😤", label: "烦躁" },
+  { key: "down", emoji: "😞", label: "低落" },
+];
+let moodDays = [], moodToday = null, moodSel = null;
+
+function moodCurve(days) {
+  // 迷你 SVG 折线：valence -1..1 → 纵轴，点色随效价（负=暖红，正=蓝紫）
+  const W = 340, H = 96, PX = 18, PY = 14;
+  const midY = H / 2;
+  const x = (i) => days.length > 1 ? PX + i * (W - 2 * PX) / (days.length - 1) : W / 2;
+  const y = (v) => midY - v * (H / 2 - PY);
+  const pts = days.map((d, i) => ({ cx: x(i), cy: y(d.valence), d }));
+  const poly = pts.map((p) => `${p.cx.toFixed(1)},${p.cy.toFixed(1)}`).join(" ");
+  const dot = (p) => {
+    const c = p.d.valence < 0 ? "#ef6a6a" : "#7874fa";
+    return `<circle cx="${p.cx.toFixed(1)}" cy="${p.cy.toFixed(1)}" r="3.4" fill="${c}"><title>${p.d.day} ${esc(p.d.mood || "")}</title></circle>`;
+  };
+  const cn = (s) => { const t = new Date(s + "T00:00:00"); return `${t.getMonth() + 1}/${t.getDate()}`; };
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="心情曲线">
+    <line x1="${PX}" y1="${midY}" x2="${W - PX}" y2="${midY}" stroke="var(--line)" stroke-dasharray="3 4"/>
+    <polyline points="${poly}" fill="none" stroke="var(--acc-b)" stroke-width="1.8" opacity=".55"/>
+    ${pts.map(dot).join("")}
+    <text x="${PX}" y="${H - 2}" font-size="9.5" fill="var(--text-3)">${cn(days[0].day)}</text>
+    <text x="${W - PX}" y="${H - 2}" font-size="9.5" fill="var(--text-3)" text-anchor="end">${cn(days[days.length - 1].day)}</text>
+  </svg>`;
+}
+
+async function openMoodPanel() {
+  if (!USER) return;
+  removeEl(document.querySelector(".mood-mask"));
+  const mask = document.createElement("div");
+  mask.className = "ob-mask mood-mask";
+  mask.innerHTML = `
+    <div class="mood-card">
+      <button class="mem-x" aria-label="关闭" style="position:absolute;top:14px;right:14px;">✕</button>
+      <h3>今天心情如何？</h3>
+      <p class="mood-sub">一天一报，ohmo 会懂你的节奏（可改口）</p>
+      <div class="mood-row">${MOOD_OPTS.map((m) =>
+        `<button data-k="${m.key}" title="${m.label}" aria-label="${m.label}">${m.emoji}</button>`).join("")}
+      </div>
+      <input class="mood-note" id="moodNote" maxlength="60" placeholder="想补一句吗（可选）">
+      <button class="mood-save" id="moodSave">报到</button>
+      <div class="mood-chart" id="moodChart"></div>
+    </div>`;
+  document.body.appendChild(mask);
+  mask.querySelector(".mood-card").style.position = "relative";
+  mask.addEventListener("click", (e) => { if (e.target === mask) mask.remove(); });
+  mask.querySelector(".mem-x").addEventListener("click", () => mask.remove());
+
+  const chartEl = mask.querySelector("#moodChart");
+  const renderChart = () => {
+    if (!moodDays.length) {
+      chartEl.innerHTML = `<div class="mood-cap">连续报到几天，这里会长出你的心情曲线</div>`;
+      return;
+    }
+    chartEl.innerHTML = moodCurve(moodDays) +
+      `<div class="mood-cap">最近 ${moodDays.length} 次报到 · 低点他看得到，会轻轻陪你</div>`;
+  };
+  const syncSave = () => {
+    const btn = mask.querySelector("#moodSave");
+    btn.textContent = moodToday ? "更新今天的心情" : "报到";
+  };
+  mask.querySelectorAll(".mood-row button").forEach((b) => b.addEventListener("click", () => {
+    moodSel = b.dataset.k;
+    mask.querySelectorAll(".mood-row button").forEach((x) => x.classList.toggle("sel", x === b));
+  }));
+  mask.querySelector("#moodSave").addEventListener("click", async () => {
+    if (!moodSel) { showErr("先选一个心情呀"); return; }
+    try {
+      const r = await api(`/v1/daily-mood/${USER.user_id}`, {
+        method: "POST", body: JSON.stringify({ mood: moodSel, note: mask.querySelector("#moodNote").value.trim() })
+      });
+      moodToday = r.today;
+      $("#moodBtn").classList.add("on");
+      const i = moodDays.findIndex((d) => d.day === moodToday.day);
+      if (i >= 0) moodDays[i] = moodToday; else { moodDays.push(moodToday); moodDays.sort((a, b) => a.day < b.day ? -1 : 1); }
+      renderChart(); syncSave();
+    } catch (e) { showErr(`报到失败：${e.message}`); }
+  });
+
+  try {
+    const d = await api(`/v1/daily-mood/${USER.user_id}?days=14`);
+    moodDays = d.days || []; moodToday = d.today || null;
+    moodSel = moodToday ? MOOD_OPTS.find((m) => m.label === moodToday.mood)?.key || null : null;
+    if (moodSel) mask.querySelector(`.mood-row button[data-k="${moodSel}"]`)?.classList.add("sel");
+    if (moodToday) mask.querySelector("#moodNote").value = moodToday.note || "";
+    renderChart(); syncSave();
+  } catch {
+    renderChart();  // PG 未启用：仍可看面板（报到会 503 提示）
+  }
+}
+$("#moodBtn").addEventListener("click", openMoodPanel);
+
 /* ---------- 启动 ---------- */
 (async function boot() {
   const auth = getAuth();
   if (!auth || !auth.username || !auth.token) { showLogin(); return; }
   try {
-    // 校验身份并加载该用户的会话
-    const info = await api(`/v1/auth/login?username=${encodeURIComponent(auth.username)}&token=${encodeURIComponent(auth.token)}`);
+    // 校验身份并加载该用户的会话（POST body 传 token，不进 URL；401 = token 失效回登录）
+    const info = await fetch("/v1/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: auth.username, token: auth.token })
+    }).then(async r => {
+      if (r.status === 401) { clearAuth(); showLogin(); throw new Error("unauthorized"); }
+      if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.detail || `HTTP ${r.status}`); }
+      return r.json();
+    });
     USER = { user_id: info.user_id, display_name: info.display_name, is_staff: !!info.is_staff };
     if (USER.is_staff) $("#adminBtn").style.display = "inline-flex";
     else $("#adminBtn").style.display = "none";
@@ -2370,6 +2818,12 @@ $("#geoBtn").addEventListener("click", () => {
       .then(ob => { if (ob && ob.done === false) showOnboarding(ob); })
       .catch(() => {});
     restoreGeo();
+    /* 语音可用性探测：未配置时麦克风/朗读按钮整体隐藏 */
+    loadVoiceConfig();
+    /* 今天已心情报到 → 顶栏爱心点亮（PG 未启用时静默） */
+    api(`/v1/daily-mood/${USER.user_id}?days=1`)
+      .then((d) => { if (d && d.today) $("#moodBtn").classList.add("on"); })
+      .catch(() => {});
     /* 会话优先：有 PG 会话则自动进入最近一个，无则退回旧的平铺历史 */
     try {
       const convs = await api(convUrl(""));
@@ -2405,6 +2859,7 @@ $("#geoBtn").addEventListener("click", () => {
     await pollProactive(true); // 同步偏移，不渲染历史主动消息
     setStatus("", hist.messages.length ? "在线" : "在线 · 和他打个招呼吧");
   } catch (e) {
+    if (String(e.message) === "unauthorized") return;  // 已回登录页
     if (String(e.message).includes("401") || e.status === 401) { showLogin(); return; }
     setStatus("", "连接失败");
     showErr(`无法连接后端：${e.message}。请确认 server.py 已启动。`);

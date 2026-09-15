@@ -30,13 +30,15 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 _BACKEND_DIR = str(Path(__file__).resolve().parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 from config import getenv  # noqa: E402
+from users import lock_home, tail_lines  # noqa: E402
 
 try:
     from openai import OpenAI
@@ -47,11 +49,14 @@ OUTBOX_DIR = "proactive"
 OUTBOX_FILE = "proactive/outbox.jsonl"
 STATE_FILE = "proactive/state.json"
 
-# ---- 记忆回调（"突然想起你"）：从旧记忆里挑一条自然地提起 ----
-MEMORY_DIR = ".ohmo/memory"          # 相对用户沙箱根
+# ---- 记忆目录：与 adapters.memory_store.OhmoWorkspaceMemoryStore 同一真相源 ----
+# （.ohmo 工作区 memory/——聊天 runtime、evolution 提炼、沉淀事实全在这里）
+MEMORY_DIR = Path(".ohmo") / "memory"
 CALLBACK_MIN_AGE_DAYS = 3.0          # 记忆至少这么旧才值得"回访"
 CALLBACK_REVISIT_DAYS = 7.0          # 同一条记忆一周内不重复提起
 CALLBACK_SCAN_LIMIT = 400            # 单条记忆最多读取的字符数
+# ---- 会话日志（本应用自己写的沙箱日志，作息/沉默/关系阶段都从这里推）----
+SESSION_LOG = Path("sessions") / "chat.jsonl"
 
 
 def _num(name: str, default: float) -> float:
@@ -81,6 +86,8 @@ TRIGGERS: dict[str, tuple[float, float, str]] = {
     "dinner": (17.0, 19.5, "晚饭时间啦，今天想吃点什么？"),
     "night_rest": (22.25, 23.4, "夜深了，别熬太久，早点休息。"),
     "memory_callback": (0.0, 0.0, "突然想起你之前说的事，后来怎么样了？"),
+    # 事件提醒不走时间窗（日期驱动，错过窗口无法补发），模板仅作生成失败降级
+    "event_reminder": (0.0, 0.0, "你之前提的那件事就要到了，准备好了吗？加油！"),
 }
 
 
@@ -135,31 +142,25 @@ def _save_state(user_home: Path, state: ProactiveState) -> None:
 
 
 def last_activity_ts(user_home: Path) -> float:
-    """最近一条会话记录的时间戳（epoch）；无会话返回 0。"""
-    path = user_home / "sessions" / "chat.jsonl"
-    if not path.exists():
-        return 0.0
+    """最近一条会话记录的时间戳（epoch）；无会话返回 0。
+
+    只读日志末尾（chat.jsonl 会无限增长，别每次全量扫）。
+    """
+    path = user_home / SESSION_LOG
     last = 0.0
-    try:
-        with path.open(encoding="utf-8") as fh:
-            for raw in fh:
-                raw = raw.strip()
-                if not raw:
-                    continue
-                try:
-                    row = json.loads(raw)
-                except json.JSONDecodeError:
-                    continue
-                ts = row.get("ts")
-                if not ts:
-                    continue
-                try:
-                    t = datetime.fromisoformat(ts).timestamp()
-                except ValueError:
-                    continue
-                last = max(last, t)
-    except OSError:
-        return 0.0
+    for raw in tail_lines(path, max_lines=200):
+        try:
+            row = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        ts = row.get("ts")
+        if not ts:
+            continue
+        try:
+            t = datetime.fromisoformat(ts).timestamp()
+        except ValueError:
+            continue
+        last = max(last, t)
     return last
 
 
@@ -205,10 +206,13 @@ def eligible_memory(user_home: Path, state: ProactiveState,
 
 
 def pick_trigger(now: datetime, state: ProactiveState, activity_ts: float,
-                 has_callback: bool = False) -> str | None:
+                 has_callback: bool = False,
+                 event: tuple[int, str, str] | None = None) -> str | None:
     """按当前时间与状态挑一个该发的触发器；不该发返回 None。
 
     纯函数（时钟与状态都由入参注入），方便测试。
+    event：到点该提醒的用户事件 (id, kind, text)，非 None 时优先返回
+    event_reminder——时间窗错过下一轮还能补，事件日期错过就永远错过。
     """
     hour = now.hour + now.minute / 60.0
     today = now.strftime("%Y-%m-%d")
@@ -236,6 +240,10 @@ def pick_trigger(now: datetime, state: ProactiveState, activity_ts: float,
         return None
     if state.count_today >= DAILY_MAX:
         return None
+
+    # 事件提醒：日期驱动，优先级最高（当天事件 > 前一晚"明天加油"）
+    if event is not None:
+        return "event_reminder"
 
     # 时间窗触发器（按优先级：夜 > 午 > 晚 > 早）
     for name in ("night_rest", "lunch", "dinner", "morning"):
@@ -325,21 +333,24 @@ def _compute_awareness(user_home: Path, now: datetime,
 
 
 def _session_ts(user_home: Path) -> list[float]:
-    """从会话日志取最后 N 条的时间戳（epoch 秒）。"""
+    """从会话日志取最后 N 条的时间戳（epoch 秒）。
+
+    数据源是本应用自己写的 sessions/chat.jsonl（旧版读 .ohmo/sessions/session.jsonl
+    ——那是 ohmo runtime 的内部文件，多数沙箱根本不存在，作息感知因此常年空转）。
+    """
     ts: list[float] = []
-    try:
-        log_path = user_home / ".ohmo" / "sessions" / "session.jsonl"
-        if log_path.exists():
-            for raw in log_path.read_text(encoding="utf-8").splitlines()[-500:]:
-                try:
-                    obj = json.loads(raw)
-                    t = obj.get("ts") or obj.get("timestamp")
-                    if t:
-                        ts.append(float(t))
-                except Exception:
-                    continue
-    except Exception:
-        pass
+    for raw in tail_lines(user_home / SESSION_LOG, max_lines=500):
+        try:
+            obj = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        t = obj.get("ts")
+        if not t:
+            continue
+        try:
+            ts.append(datetime.fromisoformat(t).timestamp())
+        except ValueError:
+            continue
     return ts
 
 
@@ -351,15 +362,17 @@ def _activity_hours(user_home: Path) -> list[int]:
 
 
 def _first_seen(user_home: Path) -> datetime | None:
-    try:
-        us = user_home / "user.md"
-        if us.exists():
-            import re as _re
-            m = _re.search(r"(\d{4}-\d{2}-\d{2})", us.read_text(encoding="utf-8"))
-            if m:
-                return datetime.strptime(m.group(1), "%Y-%m-%d")
-    except Exception:
-        pass
+    """首次相识时间：user.md 里的日期 > 会话日志最早一条。"""
+    import re as _re
+
+    for candidate in (user_home / ".ohmo" / "user.md", user_home / "user.md"):
+        try:
+            if candidate.exists():
+                m = _re.search(r"(\d{4}-\d{2}-\d{2})", candidate.read_text(encoding="utf-8"))
+                if m:
+                    return datetime.strptime(m.group(1), "%Y-%m-%d")
+        except Exception:
+            pass
     ts = _session_ts(user_home)
     if ts:
         return datetime.fromtimestamp(min(ts))
@@ -367,13 +380,7 @@ def _first_seen(user_home: Path) -> datetime | None:
 
 
 def _message_count(user_home: Path) -> int:
-    try:
-        log_path = user_home / ".ohmo" / "sessions" / "session.jsonl"
-        if log_path.exists():
-            return sum(1 for _ in log_path.read_text(encoding="utf-8").splitlines() if _.strip())
-    except Exception:
-        pass
-    return 0
+    return len(tail_lines(user_home / SESSION_LOG, max_lines=10_000, max_bytes=2_097_152))
 
 
 def _proactive_count(user_home: Path) -> int:
@@ -385,14 +392,27 @@ def _proactive_count(user_home: Path) -> int:
 
 
 def _memory_texts(user_home: Path) -> list[str]:
-    """位置线索来源：沉淀记忆内容 + 最近会话文本。"""
+    """位置线索来源：沉淀记忆内容 + 最近会话文本。
+
+    修复记录：旧版对 `_session_ts()`（返回 list[float]）调用 `.get("content")`
+    必然 AttributeError，导致文本位置感知整个特性静默失效；
+    且扫描的 `user_home/memory` 目录并不存在（真实位置是 .ohmo/memory）。
+    """
     texts: list[str] = []
+    mem_dir = user_home / MEMORY_DIR
     try:
-        for p in (user_home / "memory").glob("*.md"):
+        for p in sorted(mem_dir.glob("*.md"))[:50]:
             texts.append(p.read_text(encoding="utf-8")[:1000])
     except Exception:
         pass
-    texts.extend([" ".join(str(s.get("content", "")) for s in _session_ts(user_home))])
+    for raw in tail_lines(user_home / SESSION_LOG, max_lines=200):
+        try:
+            obj = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        content = str(obj.get("content", "")).strip()
+        if content:
+            texts.append(content)
     return texts
 
 
@@ -429,6 +449,7 @@ def generate_message(
         "night_rest": "现在是深夜，用户可能还在熬夜",
         "silence_checkin": "用户已经好几个小时没和你说话了，轻轻问候一下近况",
         "memory_callback": "你突然想起用户之前说过的一件事（见下方记忆），自然地提起它，并关心后续进展",
+        "event_reminder": "用户之前跟你提过一件近期的事（见下方），现在就快要到了：自然地提起它，给他打打气，别问东问西",
     }.get(trigger, "")
     if awareness:
         stage = awareness.get("stage", "")
@@ -442,6 +463,8 @@ def generate_message(
             window_hint += f"\n用户现在位置线索：{loc_cn}，问候可贴合场景。"
         if night_owl:
             window_hint += "\n用户有熬夜习惯，深夜慰问时别只说教，温柔提醒就好。"
+        if awareness.get("mood_hint"):
+            window_hint += f"\n{awareness['mood_hint']}"
     user_payload = f"{window_hint}\n\n{persona or '（暂无用户画像）'}"
 
     try:
@@ -532,11 +555,31 @@ def run_cycle_for_user(user_home: Path, *, api_key: str, now: datetime | None = 
     state = _load_state(user_home)
     activity = last_activity_ts(user_home)
     memory = eligible_memory(user_home, state, now)
-    trigger = pick_trigger(now, state, activity, has_callback=memory is not None)
+
+    # 事件提醒（事件型主动关怀）：PG 不可用/未配置时静默跳过，绝不拖垮调度
+    event: tuple[int, str, str] | None = None
+    if user_id:
+        try:
+            import user_events
+
+            event = user_events.pick_due(user_id, now)
+        except Exception:
+            event = None
+
+    trigger = pick_trigger(now, state, activity, has_callback=memory is not None, event=event)
     if trigger is None:
         return None
+    # 事件提醒的窗口键带事件 id：同天多个事件各提各的（sent_windows 去重按键），
+    # 也防同一事件被并发调度重复消费
+    window_key = f"event_reminder:{event[0]}" if (trigger == "event_reminder" and event) else trigger
 
-    if trigger == "memory_callback" and memory:
+    if trigger == "event_reminder" and event:
+        _eid, kind, etext = event
+        when = "今天" if kind == "day" else "明天"
+        persona = (f"<用户之前提到的一件事>\n{when}：{etext}\n</用户之前提到的一件事>\n\n"
+                   + read_persona(user_home))
+        fallback = f"记得你{when}要{etext}，准备好了吗？加油！"
+    elif trigger == "memory_callback" and memory:
         title, content = memory
         persona = f"<一段旧记忆（标题：{title}）>\n{content}\n</一段旧记忆>\n\n{read_persona(user_home)}"
         fallback = f"突然想起你之前提过「{title}」，后来怎么样了？"
@@ -545,6 +588,15 @@ def run_cycle_for_user(user_home: Path, *, api_key: str, now: datetime | None = 
         fallback = TRIGGERS.get(trigger, (0, 0, "在想你。"))[2]
     gen = generate or generate_message
     _awareness = _compute_awareness(user_home, now, user_id=user_id)
+    try:
+        # 连续低落 → 这次问候转柔（daily_mood 不可用时无感知，照常问候）
+        import daily_mood
+
+        if daily_mood.low_mood_streak(user_id):
+            _awareness["mood_hint"] = ("用户最近连着几次心情报到都是低落/烦躁，这次只轻轻陪着，"
+                                       "别追问近况、别说教、别 cheer up，让他知道你在就行")
+    except Exception:
+        pass
     try:
         ok, text = gen(trigger, persona, api_key=api_key, fallback=fallback,
                        awareness=_awareness, user_id=user_id)
@@ -557,47 +609,35 @@ def run_cycle_for_user(user_home: Path, *, api_key: str, now: datetime | None = 
     except Exception:
         ok, text = False, fallback  # 生成器自身崩溃也降级，调度永不阻塞
 
-    with user_lock_from_home(user_home):
+    with lock_home(user_home):
         # 双检：拿到锁后以沙箱里已持久化的状态为准，确认窗口没被并发消费。
         # 注意不能无脑重载覆盖 state——pick_trigger 里做的"翻日重置"会丢失，
         # 导致 date 落盘为空、同窗重复发送（曾被 MIN_INTERVAL 默认值掩盖）。
         today = now.strftime("%Y-%m-%d")
         current = _load_state(user_home)
         if current.date == today:
-            if trigger in current.sent_windows:
+            if window_key in current.sent_windows:
                 return None
             state = current
         # current.date != today（含首次发送）：沿用 pick_trigger 翻日后的干净 state
         record = append_outbox(user_home, trigger, text, now=now)
-        state.sent_windows.append(trigger)
+        state.sent_windows.append(window_key)
         state.count_today += 1
         state.last_sent_ts = now.timestamp()
         if trigger == "memory_callback" and memory:
             state.callbacks[memory[0]] = today  # 用文件 stem 记录，7 天内不重复
         _save_state(user_home, state)
 
-    return {"trigger": trigger, "content": text, "generated_by_llm": ok, "record": record}
-
-
-def user_lock_from_home(user_home: Path):
-    """基于沙箱路径构造文件锁（users.user_lock 需要 User 对象，这里直接用路径）。"""
-    import contextlib
-    import fcntl
-    import os
-
-    @contextlib.contextmanager
-    def _lock():
-        lock_path = user_home / ".lock"
-        lock_path.touch(exist_ok=True)
-        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT)
+    # 事件提醒发出后标记已提醒（放在锁外：失败最多明天重提一次，无害）
+    if trigger == "event_reminder" and event and user_id:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            yield
-        finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-            os.close(fd)
+            import user_events
 
-    return _lock()
+            user_events.mark_reminded(user_id, event[0], event[1])
+        except Exception:
+            pass
+
+    return {"trigger": trigger, "content": text, "generated_by_llm": ok, "record": record}
 
 
 def run_once(api_key: str, *, now_fn: Callable[[], datetime] | None = None) -> list[dict]:

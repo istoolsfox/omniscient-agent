@@ -94,6 +94,56 @@ class ServerTestCase(unittest.TestCase):
         # 错误 token → 401
         self.assertEqual(client.get("/v1/auth/login?username=alice&token=wrong").status_code, 401)
 
+    def test_memory_transparency_and_feature_endpoints(self) -> None:
+        """记忆透明面板（列/删/教）+ 事件/心情端点的基础行为。"""
+        try:
+            from fastapi.testclient import TestClient
+        except ImportError as exc:
+            self.skipTest(f"缺少 httpx: {exc}")
+
+        import server
+
+        app = server.build_app()
+        client = TestClient(app)
+        admin_headers = {"Authorization": "Bearer admin-token"}
+        r = client.post("/v1/users", json={"user_id": "bob", "display_name": "Bob"},
+                        headers=admin_headers)
+        self.assertEqual(r.status_code, 201, r.text)
+        bob_headers = {"Authorization": f"Bearer {r.json()['token']}"}
+
+        # 空记忆
+        self.assertEqual(client.get("/v1/memory/bob", headers=bob_headers).json()["entries"], [])
+        # 手工放一条记忆文件（记忆层唯一真相源 = .ohmo/memory）
+        mem = users.get_user("bob").home / ".ohmo" / "memory"
+        mem.mkdir(parents=True, exist_ok=True)
+        (mem / "用户爱爬山.md").write_text("用户喜欢周末爬山", encoding="utf-8")
+        entries = client.get("/v1/memory/bob", headers=bob_headers).json()["entries"]
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["title"], "用户爱爬山")
+        self.assertIn("爬山", entries[0]["content"])
+
+        # 他人路径 → 401（token 与路径 user 不匹配）
+        self.assertEqual(client.get("/v1/memory/nobody", headers=bob_headers).status_code, 401)
+
+        # 删除（被遗忘权）→ 再删 404
+        r = client.delete("/v1/memory/bob/用户爱爬山", headers=bob_headers)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(client.get("/v1/memory/bob", headers=bob_headers).json()["entries"], [])
+        self.assertEqual(client.delete("/v1/memory/bob/用户爱爬山", headers=bob_headers).status_code, 404)
+
+        # 手动教一条记忆：本环境无 OpenHarness → 503（有则 201）
+        r = client.post("/v1/memory/bob", json={"content": "我对芒果过敏"}, headers=bob_headers)
+        self.assertIn(r.status_code, (201, 503))
+
+        # 事件 / 心情端点：无 PG → 503；有 PG（前置用例设置了 DATABASE_URL）→ 200
+        r = client.get("/v1/events/bob", headers=bob_headers)
+        self.assertIn(r.status_code, (200, 503))
+        r = client.post("/v1/daily-mood/bob", json={"mood": "great"}, headers=bob_headers)
+        self.assertIn(r.status_code, (200, 503))
+        # 非法心情 key → 400/503（有 PG 时 pydantic 层即 422）
+        r = client.post("/v1/daily-mood/bob", json={"mood": "nope"}, headers=bob_headers)
+        self.assertIn(r.status_code, (400, 422, 503))
+
 
 if __name__ == "__main__":
     unittest.main()
