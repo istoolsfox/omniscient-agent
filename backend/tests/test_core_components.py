@@ -147,5 +147,41 @@ class ChainedGatewayTestCase(unittest.TestCase):
         self.assertEqual(reply, "sub")
 
 
+class HardenedGatewayTestCase(unittest.TestCase):
+    """安全护栏挂在链外层：prompt 前拼防注入边界，出口拦截泄漏且不回退重试。"""
+
+    class _Echo:
+        def __init__(self, reply: str) -> None:
+            self.reply = reply
+            self.seen_prompt = None
+
+        def generate_reply(self, prompt, *, cont, user):
+            self.seen_prompt = prompt
+            return True, self.reply
+
+    class _User:
+        pass
+
+    def test_boundary_prepended_to_prompt(self) -> None:
+        from adapters.ohmo_gateway import HardenedOhmoGateway
+
+        inner = self._Echo("好的")
+        ok, reply = HardenedOhmoGateway(inner).generate_reply(
+            "你好", cont=False, user=self._User())
+        self.assertTrue(ok, reply)
+        self.assertEqual(reply, "好的")
+        self.assertTrue(inner.seen_prompt.startswith("# 安全边界"),
+                        "防注入护栏必须出现在 prompt 最前端")
+        self.assertTrue(inner.seen_prompt.endswith("你好"), "用户原话必须保留在末尾")
+
+    def test_leaky_reply_blocked_without_fallback(self) -> None:
+        from adapters.ohmo_gateway import HardenedOhmoGateway
+
+        gw = HardenedOhmoGateway(self._Echo("key 是 sk-abc1234567890123456"))
+        ok, reply = gw.generate_reply("你好", cont=False, user=self._User())
+        self.assertFalse(ok)
+        self.assertIn("拦截", reply)
+
+
 if __name__ == "__main__":
     unittest.main()

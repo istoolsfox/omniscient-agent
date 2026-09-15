@@ -68,7 +68,8 @@ def _client(base_url: str, api_key: str) -> Any:
         from openai import OpenAI
     except ImportError as exc:
         raise VoiceUnavailable(f"缺少 openai 包: {exc}") from exc
-    return OpenAI(api_key=api_key, base_url=base_url)
+    # 音频调用跑在线程池线程上：SDK 默认 600s 超时，几次挂起就能占满线程池
+    return OpenAI(api_key=api_key, base_url=base_url, timeout=60, max_retries=1)
 
 
 def transcribe_bytes(audio: bytes, filename: str = "audio.webm",

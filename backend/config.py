@@ -14,7 +14,9 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+from datetime import date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ENV_FILES = (REPO_ROOT / ".env", REPO_ROOT / "backend" / ".env")
@@ -53,6 +55,34 @@ def require_env(name: str, hint: str = "") -> str:
     if not value:
         raise RuntimeError(f"缺少环境变量 {name}。{hint}")
     return value
+
+
+def local_tz() -> ZoneInfo:
+    """业务时区（时间窗/日界都按这里算）：LOCAL_TZ > Asia/Shanghai。
+
+    服务器系统时区多是 UTC，直接 datetime.now() 会让"午餐问候"在
+    北京时间 19:30 触发——所有面向用户的时间语义统一走这里。
+    """
+    name = getenv("LOCAL_TZ") or "Asia/Shanghai"
+    try:
+        return ZoneInfo(name)
+    except Exception:
+        return ZoneInfo("Asia/Shanghai")
+
+
+def now_local() -> datetime:
+    """业务时区的当前时刻（aware：.hour / .date() 即用户视角的本地时间）。"""
+    return datetime.now(local_tz())
+
+
+def today_local() -> date:
+    """业务时区的"今天"（日界判断的唯一入口）。"""
+    return now_local().date()
+
+
+def knowledge_root() -> Path:
+    """知识语料根（backend/knowledge/）：检索器、权重模块、建索引 CLI 共用。"""
+    return Path(__file__).resolve().parent / "knowledge"
 
 
 def ohmo_bin() -> str:

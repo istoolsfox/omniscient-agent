@@ -13,6 +13,7 @@ from functools import lru_cache
 from adapters.memory_store import OhmoWorkspaceMemoryStore
 from adapters.ohmo_gateway import (
     ChainedOhmoGateway,
+    HardenedOhmoGateway,
     InprocOhmoGateway,
     SubprocessOhmoGateway,
     ohmo_available,
@@ -24,6 +25,7 @@ __all__ = [
     "get_memory_store",
     "get_knowledge_retriever",
     "ohmo_available",
+    "HardenedOhmoGateway",
     "ChainedOhmoGateway",
     "InprocOhmoGateway",
     "SubprocessOhmoGateway",
@@ -33,10 +35,15 @@ __all__ = [
 
 @lru_cache(maxsize=1)
 def build_default_gateway() -> OhmoGateway:
-    """默认回复网关：inproc 优先（快），缺依赖/意外失败回退 subprocess（稳）。"""
-    return ChainedOhmoGateway(
-        primary=InprocOhmoGateway(),
-        fallback=SubprocessOhmoGateway(),
+    """默认回复网关：安全护栏包住"主备链"（inproc 优先，失败回退 subprocess）。
+
+    护栏放在链外层：无论走哪条传输路径，防注入与输出校验都生效。
+    """
+    return HardenedOhmoGateway(
+        ChainedOhmoGateway(
+            primary=InprocOhmoGateway(),
+            fallback=SubprocessOhmoGateway(),
+        )
     )
 
 

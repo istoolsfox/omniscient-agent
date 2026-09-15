@@ -30,7 +30,7 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 from config import getenv, ohmo_bin, ohmo_python, require_env  # noqa: E402
-from users import User, list_users, read_session_log, user_env, user_lock  # noqa: E402
+from users import User, env_swap_lock, list_users, read_session_log, user_env, user_lock  # noqa: E402
 
 WATERMARK_FILE = "sessions/.watermark"
 PENDING_FILE = "sessions/.pending_messages.json"
@@ -48,19 +48,32 @@ def _watermark(user: User) -> int:
 
 
 def _set_watermark(user: User, value: int) -> None:
-    (user.home / WATERMARK_FILE).write_text(str(value), encoding="utf-8")
+    path = user.home / WATERMARK_FILE
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(str(value), encoding="utf-8")
+    os.replace(tmp, path)  # 原子替换：半截的水位线会被读成 0 → 整段重提炼
+
+
+def _atomic_write_json(path: Path, payload: list[str]) -> None:
+    """并发写同一文件时唯一的自保手段：唯一临时名 + 原子替换。"""
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def extract_memories(user: User, messages: list[str]) -> dict[str, Any]:
     """在用户沙箱子进程中执行 memory_extract，返回 {count, skipped, reason}。"""
     pending = user.home / PENDING_FILE
-    pending.write_text(json.dumps(messages, ensure_ascii=False), encoding="utf-8")
+    _atomic_write_json(pending, messages)
     cmd = [
         ohmo_python(),
         str(Path(__file__).resolve()),
         "--user", user.user_id,
         "--extract-from", str(pending),
     ]
+    # env 构造与 inproc 的整窗环境交换互斥（跨用户沙箱泄漏的同一道闸）
+    with env_swap_lock:
+        env = user_env(user)
     try:
         r = subprocess.run(
             cmd,
@@ -68,7 +81,7 @@ def extract_memories(user: User, messages: list[str]) -> dict[str, Any]:
             text=True,
             timeout=300,
             cwd=str(user.home),
-            env=user_env(user),
+            env=env,
         )
     except subprocess.TimeoutExpired:
         return {"ok": False, "count": 0, "skipped": False, "reason": "memory_extract 子进程超时（300 秒）"}

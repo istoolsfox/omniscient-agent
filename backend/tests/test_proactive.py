@@ -7,7 +7,7 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)  # backend/
@@ -35,6 +35,43 @@ class ProactiveTestCase(unittest.TestCase):
         cls.tmp.cleanup()
 
     # ---------- pick_trigger 纯逻辑 ----------
+
+    def test_eligible_memory_tolerates_aware_now(self) -> None:
+        """回归：now 为业务时区 aware 时间、callbacks 是旧版落盘的 naive 日期串
+        ——相减曾直接 TypeError，且发生在 try 之外，该用户全部主动关怀永久停发。"""
+        from datetime import timezone as _tz
+
+        import proactive
+
+        home = Path(self.tmp.name) / "aware-user"
+        mem = home / ".ohmo" / "memory"
+        mem.mkdir(parents=True)
+        mem_file = mem / "旧事.md"
+        mem_file.write_text("用户提过想去敦煌。", encoding="utf-8")
+        import os as _os
+
+        aware_now = datetime(2026, 9, 1, 12, 0, tzinfo=_tz.utc)
+        old = aware_now.timestamp() - 10 * 86400  # 距注入的 now 10 天，满足回访年龄
+        _os.utime(mem_file, (old, old))
+        state = proactive.ProactiveState(callbacks={"旧事": "2026-01-01"})
+        got = proactive.eligible_memory(home, state, aware_now)
+        self.assertIsNotNone(got, "aware now + naive 旧日期串必须正常回访，不能崩")
+        self.assertEqual(got[0], "旧事")
+
+    def test_eligible_memory_recent_callback_skipped(self) -> None:
+        """7 天内提过的记忆不再回访。"""
+        import proactive
+
+        home = Path(self.tmp.name) / "recent-user"
+        mem = home / ".ohmo" / "memory"
+        mem.mkdir(parents=True)
+        mem_file = mem / "近况.md"
+        mem_file.write_text("刚聊过的内容。", encoding="utf-8")
+        state = proactive.ProactiveState()
+        aware_now = proactive.now_local()
+        state.callbacks["近况"] = (aware_now - timedelta(days=1)).isoformat()
+        got = proactive.eligible_memory(home, state, aware_now)
+        self.assertIsNone(got, "7 天内提过的记忆不应再被挑中")
 
     def test_lunch_window_triggers(self) -> None:
         import proactive

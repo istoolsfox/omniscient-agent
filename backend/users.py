@@ -47,6 +47,12 @@ REGISTRY_PATH = OMNISCIENT_ROOT / "users.json"
 USER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 _REGISTRY_LOCK = threading.Lock()
+
+# 进程级环境交换互斥：inproc 网关整窗换 os.environ（sandbox_env）期间，
+# 任何"读进程环境构造子进程 env"的代码（user_env 调用方）都必须持此锁，
+# 否则会拼出混入他人沙箱 HOME 的环境（跨用户读写记忆）。锁放在最下层共享：
+# adapters.ohmo_gateway 与 evolution.py 共用同一把。
+env_swap_lock = threading.Lock()
 _DEFAULT_SOUL = """# SOUL.md - Who You Are
 
 你是"个人全知Agent"，一个自主进化、多用户隔离的个人智能体。请根据每位用户的

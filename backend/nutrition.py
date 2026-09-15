@@ -100,9 +100,11 @@ def search_off(query: str, limit: int = 5) -> list[dict]:
 def search_fdc(query: str, limit: int = 5, api_key: str = "") -> list[dict]:
     if not api_key:
         return []
+    # dataType 必须是逗号串，不能是 list——urlencode(list) 会编码出字面量
+    # "['Foundation,...']"，USDA 直接 400，兜底静默失效
     qs = urllib.parse.urlencode({
         "api_key": api_key, "query": query, "pageSize": limit,
-        "dataType": ["Foundation,SR Legacy,Survey (FNDDS)"],
+        "dataType": "Foundation,SR Legacy,Survey (FNDDS)",
     })
     try:
         data = _get_json(_FDC_SEARCH.format(qs=qs))
@@ -114,12 +116,17 @@ def search_fdc(query: str, limit: int = 5, api_key: str = "") -> list[dict]:
         for n in food.get("foodNutrients") or []:
             name = str(n.get("nutrientName") or "")
             unit = str(n.get("unitName") or "").upper()
+            value = n.get("value")
+            try:
+                num = round(float(value), 1)
+            except (TypeError, ValueError):
+                continue  # 该营养项缺数值：跳过这条，不能让 TypeError 冒出兜底链路
             if name.startswith("Energy") and unit == "KCAL":
-                values["热量(kcal/100g)"] = f"{round(float(n.get('value')), 1):g}"
+                values["热量(kcal/100g)"] = f"{num:g}"
             elif "Sugars" in name and unit == "G":
-                values["糖(g/100g)"] = f"{round(float(n.get('value')), 1):g}"
+                values["糖(g/100g)"] = f"{num:g}"
             elif name == "Total lipid (fat)" and unit == "G":
-                values["脂肪(g/100g)"] = f"{round(float(n.get('value')), 1):g}"
+                values["脂肪(g/100g)"] = f"{num:g}"
         desc = food.get("description") or ""
         if desc and values:
             out.append({"source": "usda_fdc", "name": desc,

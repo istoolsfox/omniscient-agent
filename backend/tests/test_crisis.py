@@ -51,6 +51,7 @@ class DetectMediumTestCase(unittest.TestCase):
     def test_despair_signals(self) -> None:
         for text in (
             "感觉实在撑不下去了",
+            "我真的活不下去了",  # 曾完全漏检（连中危都不命中）
             "觉得自己就是个累赘",
             "我好想消失",
             "没有我大家会更好",
@@ -121,9 +122,19 @@ class CrisisBypassesListeningTestCase(unittest.TestCase):
         users.OMNISCIENT_ROOT = cls.root
         users.REGISTRY_PATH = cls.root / "users.json"
         os.environ["DEEPSEEK_API_KEY"] = "sk-test"
+        # 回复成功后会 spawn 情绪更新后台线程（真实 LLM 调用 + 在临时目录建
+        # mood 文件）：不短路它，既外呼真实 API，又与 cleanup 竞态出 Errno 66。
+        # patch 必须还原——全局状态不许泄漏给同进程的后续测试文件
+        import mood as _mood
+
+        cls._orig_update_async = _mood.update_async
+        _mood.update_async = lambda *a, **k: None
 
     @classmethod
     def tearDownClass(cls) -> None:
+        import mood as _mood
+
+        _mood.update_async = cls._orig_update_async
         cls.tmp.cleanup()
 
     def test_high_forces_reply_now_and_injects_guidance(self) -> None:

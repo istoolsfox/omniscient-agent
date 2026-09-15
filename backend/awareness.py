@@ -19,8 +19,19 @@ from datetime import datetime, timedelta
 from typing import Any
 
 WEEK_MS = 7 * 24 * 3600
-LATE_CUTOFF = float(os.environ.get("AWARENESS_LATE_HOUR_CUTOFF", "1.0"))
-MILESTONES_DAYS = float(os.environ.get("RELATION_MILESTONES_DAYS", "36"))
+
+
+def _env_float(name: str, default: float) -> float:
+    """坏配置回退默认值：模块导入期绝不能因环境变量炸掉。"""
+    raw = os.environ.get(name, "")
+    try:
+        return float(raw) if raw else default
+    except ValueError:
+        return default
+
+
+LATE_CUTOFF = _env_float("AWARENESS_LATE_HOUR_CUTOFF", 1.0)
+MILESTONES_DAYS = _env_float("RELATION_MILESTONES_DAYS", 36)
 
 # 常见位置标记：口语 vs 结构化标签
 LOCATION_MARKERS: dict[str, list[str]] = {
@@ -36,22 +47,29 @@ def wake_window(activity_hours: list[float], now: datetime) -> dict[str, Any]:
     """由历史活跃小时推断作息的醒着窗口。
 
     activity_hours : int 0-23 的用户活跃小时（越集中越可信）。
-    返回 {night_owl, awake_now, window}.
+    返回 {night_owl, awake_now, window}；跨零点的夜猫窗口 end < start
+    （如 (22.0, 2.0) 表示 22:00→次日 02:00）。
     """
     if not activity_hours:
         return {"night_owl": False, "awake_now": True, "window": (7.0, 23.0)}
 
-    # 夜猫判定：凌晨 late_cutoff 之前仍有显著活跃
+    # 夜猫判定：深夜/凌晨仍有显著活跃
     night_owl = any(h < LATE_CUTOFF or h >= 22.0 for h in activity_hours)
 
-    # 醒着窗口：从最早活跃到最晚活跃（跨零点处理）
     start = float(min(activity_hours))
-    if night_owl and start == min(activity_hours):
-        start = 22.0 if max(activity_hours) >= 22.0 else start
-    end = float(max(activity_hours))
-    awake_now = start <= now.hour < max(end + 1.0, start + 1.0)
+    end = float(max(activity_hours)) + 1.0
+    hour = float(now.hour)
 
-    return {"night_owl": night_owl, "awake_now": awake_now, "window": (start, max(end + 1.0, 23.0))}
+    if night_owl and start < 6.0 and max(activity_hours) >= 22.0:
+        # 凌晨仍活跃的夜猫：醒窗从前夜 22 点跨零点到"最后凌晨活跃+1"，
+        # 两侧同判（旧版把 start 抬到 22 又只判 start <= h < end，凌晨必漏）
+        start = 22.0
+        end = max(h for h in activity_hours if h < 6.0) + 1.0
+        awake_now = hour >= start or hour < end
+    else:
+        awake_now = start <= hour < max(end, start + 1.0)
+
+    return {"night_owl": night_owl, "awake_now": awake_now, "window": (start, max(end, start + 1.0))}
 
 
 # ---------------- 位置感知 ----------------

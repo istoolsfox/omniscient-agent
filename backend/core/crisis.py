@@ -32,6 +32,7 @@ _HIGH_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
 _MEDIUM_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(p) for p in (
         r"撑不下去",
+        r"活不下去",
         r"(觉得?自己|我)(是|就是|只是)?(个)?(负担|累赘|废物|多余的)",
         r"想消失",
         r"没有我[^。\n]{0,8}(会)?更好",

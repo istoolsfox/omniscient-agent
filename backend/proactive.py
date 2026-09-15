@@ -37,7 +37,7 @@ _BACKEND_DIR = str(Path(__file__).resolve().parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
-from config import getenv  # noqa: E402
+from config import getenv, local_tz, now_local  # noqa: E402
 from users import lock_home, tail_lines  # noqa: E402
 
 try:
@@ -98,6 +98,7 @@ class ProactiveState:
     date: str = ""
     sent_windows: list[str] = field(default_factory=list)
     count_today: int = 0
+    count_total: int = 0  # 累计主动关怀条数（不随翻日清零）：关系阶段要的是终身信号
     last_sent_ts: float = 0.0
     callbacks: dict[str, str] = field(default_factory=dict)  # 记忆文件名 -> 最近提起日期
 
@@ -110,6 +111,9 @@ def _load_state(user_home: Path) -> ProactiveState:
             date=str(data.get("date") or ""),
             sent_windows=list(data.get("sent_windows") or []),
             count_today=int(data.get("count_today") or 0),
+            # 存量 state.json 没有 count_total：用 count_today 兜底，别让
+            # 关系阶段信号升级时一次性清零
+            count_total=max(int(data.get("count_total") or 0), int(data.get("count_today") or 0)),
             last_sent_ts=float(data.get("last_sent_ts") or 0),
             callbacks={str(k): str(v) for k, v in (data.get("callbacks") or {}).items()},
         )
@@ -130,6 +134,7 @@ def _save_state(user_home: Path, state: ProactiveState) -> None:
                 "date": state.date,
                 "sent_windows": state.sent_windows,
                 "count_today": state.count_today,
+                "count_total": state.count_total,
                 "last_sent_ts": state.last_sent_ts,
                 "callbacks": state.callbacks,
             },
@@ -188,9 +193,14 @@ def eligible_memory(user_home: Path, state: ProactiveState,
         last = state.callbacks.get(p.stem)  # 与 run_cycle 落盘的键（stem）保持一致
         if last:
             try:
-                if (now - datetime.fromisoformat(last)).total_seconds() < CALLBACK_REVISIT_DAYS * 86400:
+                # 旧 state.json 里的日期是 naive：跟 now 同口径（naive now 比
+                # naive，aware now 按业务时区补齐），否则 aware-naive 相减 TypeError
+                last_dt = datetime.fromisoformat(last)
+                if last_dt.tzinfo is None and now.tzinfo is not None:
+                    last_dt = last_dt.replace(tzinfo=now.tzinfo)
+                if (now - last_dt).total_seconds() < CALLBACK_REVISIT_DAYS * 86400:
                     continue
-            except ValueError:
+            except (ValueError, TypeError):
                 pass
         candidates.append(p)
     if not candidates:
@@ -355,14 +365,15 @@ def _session_ts(user_home: Path) -> list[float]:
 
 
 def _activity_hours(user_home: Path) -> list[int]:
+    """最近活跃的小时（按业务时区，而非服务器系统时区）。"""
     hours: list[int] = []
     for t in _session_ts(user_home):
-        hours.append(datetime.fromtimestamp(t).hour)
+        hours.append(datetime.fromtimestamp(t, tz=local_tz()).hour)
     return hours[-40:]
 
 
 def _first_seen(user_home: Path) -> datetime | None:
-    """首次相识时间：user.md 里的日期 > 会话日志最早一条。"""
+    """首次相识时间：user.md 里的日期 > 会话日志最早一条（业务时区）。"""
     import re as _re
 
     for candidate in (user_home / ".ohmo" / "user.md", user_home / "user.md"):
@@ -370,12 +381,12 @@ def _first_seen(user_home: Path) -> datetime | None:
             if candidate.exists():
                 m = _re.search(r"(\d{4}-\d{2}-\d{2})", candidate.read_text(encoding="utf-8"))
                 if m:
-                    return datetime.strptime(m.group(1), "%Y-%m-%d")
+                    return datetime.strptime(m.group(1), "%Y-%m-%d").replace(tzinfo=local_tz())
         except Exception:
             pass
     ts = _session_ts(user_home)
     if ts:
-        return datetime.fromtimestamp(min(ts))
+        return datetime.fromtimestamp(min(ts), tz=local_tz())
     return None
 
 
@@ -384,9 +395,10 @@ def _message_count(user_home: Path) -> int:
 
 
 def _proactive_count(user_home: Path) -> int:
+    """累计主动关怀条数（终身信号，关系阶段用）：不是"今日已发数"。"""
     try:
         state = _load_state(user_home)
-        return int(getattr(state, "count_today", 0))
+        return int(getattr(state, "count_total", 0))
     except Exception:
         return 0
 
@@ -471,9 +483,11 @@ def generate_message(
         if client is None:
             if OpenAI is None:
                 raise RuntimeError("缺少 openai 包")
+            # 调度循环是串行的：一次挂死（SDK 默认 600s）会拖住所有用户的这一轮
             client = OpenAI(
                 api_key=api_key,
                 base_url=base_url or getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
+                timeout=30, max_retries=1,
             )
         resp = client.chat.completions.create(
             model=model or getenv("CHAT_MODEL", "deepseek-v4-flash"),
@@ -511,7 +525,7 @@ def append_outbox(user_home: Path, trigger: str, text: str, *, now: datetime | N
     """把主动消息追加到 outbox.jsonl，返回这条记录。"""
     record = {
         "id": int(time.time() * 1000),
-        "ts": (now or datetime.now()).astimezone().isoformat(timespec="seconds"),
+        "ts": (now or now_local()).astimezone().isoformat(timespec="seconds"),
         "trigger": trigger,
         "content": text,
     }
@@ -551,7 +565,7 @@ def run_cycle_for_user(user_home: Path, *, api_key: str, now: datetime | None = 
 
     generate 参数供测试注入假生成器。
     """
-    now = now or datetime.now()
+    now = now or now_local()  # 业务时区：时间窗/日界跟用户走，不跟服务器系统时区走
     state = _load_state(user_home)
     activity = last_activity_ts(user_home)
     memory = eligible_memory(user_home, state, now)
@@ -623,6 +637,7 @@ def run_cycle_for_user(user_home: Path, *, api_key: str, now: datetime | None = 
         record = append_outbox(user_home, trigger, text, now=now)
         state.sent_windows.append(window_key)
         state.count_today += 1
+        state.count_total += 1
         state.last_sent_ts = now.timestamp()
         if trigger == "memory_callback" and memory:
             state.callbacks[memory[0]] = today  # 用文件 stem 记录，7 天内不重复
@@ -644,7 +659,7 @@ def run_once(api_key: str, *, now_fn: Callable[[], datetime] | None = None) -> l
     """遍历所有用户跑一轮调度，返回发送摘要列表。"""
     from users import list_users
 
-    now_fn = now_fn or datetime.now
+    now_fn = now_fn or now_local
     sent = []
     for user in list_users():
         try:

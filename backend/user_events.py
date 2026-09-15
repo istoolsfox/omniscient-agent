@@ -18,6 +18,8 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from config import today_local
+
 # 提醒策略参数
 EVE_AFTER_HOUR = 20.0        # 前一晚从这个小时起可以"明天加油"
 MAX_HORIZON_DAYS = 90        # 提取时只认未来 90 天内的事件（防 LLM 幻觉出远期日期）
@@ -73,7 +75,7 @@ def sanitize_event(raw: dict[str, Any], today: date) -> dict[str, str] | None:
 def add_events(user_id: str, events: list[dict[str, Any]], *,
                today: date | None = None, source: str = "sediment") -> int:
     """批量写入事件（UNIQUE 去重，重复的静默跳过），返回真正新增的条数。"""
-    today = today or date.today()
+    today = today or today_local()
     clean = [e for e in (sanitize_event(ev, today) for ev in events) if e]
     if not user_id or not clean:
         return 0
@@ -152,7 +154,7 @@ def mark_reminded(user_id: str | None, event_id: int, kind: str) -> None:
 
 def upcoming(user_id: str, *, today: date | None = None, limit: int = 20) -> list[dict[str, Any]]:
     """还没完结的未来事件（透明面板"快要发生的事"）。PG 不可用返回空表。"""
-    today = today or date.today()
+    today = today or today_local()
     try:
         with _pool().connection() as conn:
             _ensure_table(conn)

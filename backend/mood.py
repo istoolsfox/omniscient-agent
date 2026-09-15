@@ -207,9 +207,12 @@ def update_async(user_home: Path, api_key: str, recent: list[str],
             cli = client  # 局部重命名：直接赋值 client 会触发 UnboundLocalError（闭包陷阱）
             if cli is None:
                 from openai import OpenAI
+                # flock 全程包住 LLM 调用：不设超时的话锁可被占 10 分钟，
+                # 后续更新线程全部堆积——超时是这条链路的呼吸阀
                 cli = OpenAI(
                     api_key=api_key,
                     base_url=base_url or getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
+                    timeout=30, max_retries=1,
                 )
             # 读→LLM→写全程持锁：避免与另一轮更新的 load/save 交错丢更新
             with state_lock(user_home):

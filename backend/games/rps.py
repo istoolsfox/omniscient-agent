@@ -266,9 +266,11 @@ def generate_insight(record: dict[str, Any], persona: str, api_key: str,
 
         if client is None:
             from openai import OpenAI
+            # 洞察在后台线程生成：挂死的上游必须能超时释放线程
             client = OpenAI(
                 api_key=api_key,
                 base_url=base_url or getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
+                timeout=30, max_retries=1,
             )
         seq = " → ".join(MOVE_CN.get(m, m) for m in record.get("user_move_seq", []))
         user_payload = (

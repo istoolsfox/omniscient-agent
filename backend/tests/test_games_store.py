@@ -41,9 +41,6 @@ class StoreTestCase(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             rec = append_event(home, "g2048", "move", {"score": 10})
-            # validate 层已拒绝保留键；这里直接构造绕过场景验证字段顺序兜底
-            record = {**{"type": "fake"}, "ts": rec["ts"], "type": "move"}
-            self.assertEqual(record["type"], "move")
             rows = [json.loads(l) for l in
                     (home / "games" / "g2048.jsonl").read_text().splitlines()]
             self.assertEqual(rows[0]["type"], "move")

@@ -22,11 +22,11 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from datetime import date, timedelta
+from datetime import date
 from typing import Any
 from collections.abc import Callable
 
-from config import getenv
+from config import getenv, today_local
 
 _SEDIMENT_COOLDOWN_SECONDS = 60.0
 _MAX_FACTS = 3
@@ -50,9 +50,11 @@ EXTRACT_SYSTEM_PROMPT = (
 def _default_client_factory() -> Any:
     from openai import OpenAI
 
+    # 沉淀在后台线程跑，但水位线窗口内锁着会话数据：挂死的上游必须能超时
     return OpenAI(
         api_key=getenv("DEEPSEEK_API_KEY"),
         base_url=getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
+        timeout=30, max_retries=1,
     )
 
 
@@ -75,7 +77,7 @@ def extract_payload_from_reply(raw: str, *, today: date | None = None) -> tuple[
     """
     from user_events import sanitize_event  # 延迟导入：纯文件模块不拖累 sediment
 
-    today = today or date.today()
+    today = today or today_local()
     text = (raw or "").strip()
     data: Any = None
     # 依次尝试：整段直解 → 第一个 {...} → 第一个 [...]。
@@ -189,7 +191,8 @@ class SedimentService:
         except Exception:
             pass
 
-    def _chat(self, client: Any, system: str, body: str, max_tokens: int) -> tuple[str, Any]:
+    def _chat(self, client: Any, system: str, body: str, max_tokens: int,
+              user=None) -> tuple[str, Any]:
         t0 = time.monotonic()
         r = client.chat.completions.create(
             model=self._model,
@@ -198,7 +201,7 @@ class SedimentService:
             max_tokens=max_tokens,
             temperature=0.3,
         )
-        self._record_usage(None, r, t0)
+        self._record_usage(user, r, t0)
         return (r.choices[0].message.content or "").strip(), r
 
     def _rolling_summary(self, client: Any, cv: Any, conv_id: str,
@@ -219,7 +222,8 @@ class SedimentService:
         existing = f"已有摘要：\n{old_summary}\n\n" if old_summary else ""
         try:
             summary, _resp = self._chat(client, SUMMARY_SYSTEM_PROMPT,
-                                        f"{existing}新增对话：\n{old_text}", max_tokens=400)
+                                        f"{existing}新增对话：\n{old_text}", max_tokens=400,
+                                        user=user)
             if summary:
                 cv.update_summary(conv_id, summary)
                 result["summaryUpdated"] = True
@@ -245,21 +249,24 @@ class SedimentService:
             return
         with cv.pool().connection() as conn:
             win_rows = conn.execute(
-                """SELECT role, content FROM messages
+                """SELECT id, role, content FROM messages
                     WHERE conversation_id=%s AND id > %s AND id <= %s
                       AND role IN ('user','assistant')
                     ORDER BY id ASC LIMIT %s""",
                 (conv_id, watermark, snapshot_max, _MAX_WINDOW_ROWS),
             ).fetchall()
         win_text = "\n".join(f"{r['role']}: {str(r['content'])[:300]}" for r in win_rows)[:6000]
+        # 水位线只推进到本批末行：硬上限截断的积压留在窗内，下轮继续，绝不跳过
+        batch_end = int(win_rows[-1]["id"]) if win_rows else snapshot_max
         if not win_text:
             self.set_watermark(conv_id, snapshot_max)
             return
-        today = date.today()
+        today = today_local()  # 事件日期以用户视角的"今天"为基准解析相对表达
         weekday_cn = "一二三四五六日"[today.weekday()]
         body = f"今天是 {today.isoformat()}（星期{weekday_cn}）。\n\n{win_text}"
         try:
-            raw, _resp = self._chat(client, EXTRACT_SYSTEM_PROMPT, body, max_tokens=300)
+            raw, _resp = self._chat(client, EXTRACT_SYSTEM_PROMPT, body, max_tokens=300,
+                                    user=user)
             facts, events = extract_payload_from_reply(raw, today=today)
             if facts:
                 result["facts"] = cv.remember_facts(user.user_id, facts)
@@ -273,7 +280,7 @@ class SedimentService:
                               + "；".join(f"{e['text']}@{e['date']}" for e in events))
                 except Exception as exc:
                     print(f"[warn] 事件写入失败（不影响事实/水位线）: {exc}")
-            self.set_watermark(conv_id, snapshot_max)  # 成功才推进
+            self.set_watermark(conv_id, batch_end)  # 成功才推进（只到本批末行）
         except Exception as exc:
             print(f"[warn] 事实提取失败: {exc}")  # 失败不推进水位线，下轮重取
 

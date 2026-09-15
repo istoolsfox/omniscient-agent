@@ -14,8 +14,10 @@ PG 未配置时端点层返回 503（与位置感知同策略）；查询函数�
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import datetime
 from typing import Any
+
+from config import now_local, today_local
 
 # emoji → (key, 中文名, valence, energy)：在环状模型上均匀取 6 个代表点
 PRESETS: dict[str, dict[str, Any]] = {
@@ -64,7 +66,7 @@ def set_mood(user_id: str, key: str, note: str = "", *,
     p = preset_of(key)
     if not p or not user_id:
         return None
-    now = now or datetime.now()
+    now = now or now_local()  # 业务时区的"今天"：服务器在 UTC 也不能错一天
     day = now.date()
     with _pool().connection() as conn:
         _ensure_table(conn)
@@ -116,7 +118,7 @@ def today_entry(user_id: str) -> dict[str, Any] | None:
             _ensure_table(conn)
             row = conn.execute(
                 "SELECT day, valence, energy, mood, note FROM mood_logs WHERE user_id = %s AND day = %s",
-                (user_id, date.today()),
+                (user_id, today_local()),
             ).fetchone()
     except Exception:
         return None

@@ -24,6 +24,14 @@ class WakeWindowTestCase(unittest.TestCase):
         r = aw.wake_window([0, 1, 23, 22], datetime(2026, 1, 1, 12, 0))
         self.assertTrue(r["night_owl"])
 
+    def test_night_owl_awake_after_midnight(self):
+        """回归：夜猫（活跃 22-24 与 0-2）凌晨 0:30 必须判为醒着——
+        旧版恒真条件把窗口起点抬到 22 又不做跨零点判定，凌晨反而判睡着。"""
+        r = aw.wake_window([0, 1, 23, 22], datetime(2026, 1, 1, 0, 30))
+        self.assertTrue(r["awake_now"])
+        r2 = aw.wake_window([0, 1, 23, 22], datetime(2026, 1, 1, 15, 0))
+        self.assertFalse(r2["awake_now"])  # 下午 3 点在睡（夜猫作息）
+
     def test_normal_worker(self):
         r = aw.wake_window([8, 9, 12, 18, 20], datetime(2026, 1, 1, 12, 0))
         self.assertFalse(r["night_owl"])
