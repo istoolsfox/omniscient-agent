@@ -84,6 +84,18 @@ class ReplySafetyFilterTestCase(unittest.TestCase):
         self.assertFalse(self.f.is_leaky("什么是 API？key 又是什么？"))
         self.assertFalse(self.f.is_leaky("今天聊到密钥管理的话题，挺好。"))
 
+    def test_off_topic_detects_fenced_code_blocks(self) -> None:
+        """话题兜底：围栏代码块 = 越界信号（陪伴聊天里不该出现）。"""
+        self.assertTrue(self.f.is_off_topic("这样写：\n```python\nprint(1)\n```"))
+        self.assertTrue(self.f.is_off_topic("~~~java\nqs(a);\n~~~"))
+        self.assertTrue(self.f.is_off_topic("先看代码：\n  ```\nrm -rf /\n  ```"))
+
+    def test_off_topic_allows_inline_mentions_and_plain_chat(self) -> None:
+        """行内反引号提报错名/命令名属正常聊天，不拦。"""
+        self.assertFalse(self.f.is_off_topic("你说的 `KeyError` 是不是又来了？"))
+        self.assertFalse(self.f.is_off_topic("今天下班回来好累，什么都不想干。"))
+        self.assertFalse(self.f.is_off_topic(""))
+
 
 class SandboxEnvTestCase(unittest.TestCase):
     def test_restores_env_after_success_and_exception(self) -> None:

@@ -85,9 +85,12 @@ class MemoryEntry:
 
 @runtime_checkable
 class ReplySafetyFilter(Protocol):
-    """回复安全过滤器：判断 ohmo 的回复是否疑似泄漏工具结果/敏感内容。"""
+    """回复安全过滤器：判断 ohmo 的回复是否疑似泄漏工具结果/敏感内容，
+    以及是否含话题越界信号（如围栏代码块）。"""
 
     def is_leaky(self, text: str) -> bool: ...
+
+    def is_off_topic(self, text: str) -> bool: ...
 
 
 @dataclass(frozen=True)

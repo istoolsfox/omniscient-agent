@@ -8,6 +8,10 @@
 
 原则仍是"宁可误拦真泄漏，不拦正常聊天"——工具调用痕迹类标记保持强拦截
 （纯聊天 enable_tools=False 下本不该出现，出现即异常信号）。
+
+is_off_topic 是话题约束的输出侧兜底：提示词层（core.companion_prompt）
+是概率性防御，围栏代码块是确定性信号——陪伴聊天里出现即判定越界，
+由 HardenedOhmoGateway 替换为陪伴式拒答。
 """
 
 from __future__ import annotations
@@ -32,6 +36,11 @@ _ASSIGN_RE = re.compile(
     re.IGNORECASE,
 )
 
+# 话题越界信号：成对围栏代码块（``` 或 ~~~ 开头的行）。情感陪伴回复里
+# 出现代码块几乎必然是话题被打穿（产品定位：只陪伴不出交付物）；
+# 行内 `代码` 不拦——聊天里提到报错名/命令名属正常。
+_FENCED_CODE_RE = re.compile(r"(?m)^\s*(```|~~~)")
+
 
 class DefaultReplySafetyFilter:
     """默认安全过滤器（core.ports.ReplySafetyFilter 的默认实现）。"""
@@ -46,3 +55,6 @@ class DefaultReplySafetyFilter:
         if any(p.search(t) for p in _SECRET_PATTERNS):
             return True
         return bool(_ASSIGN_RE.search(t))
+
+    def is_off_topic(self, text: str) -> bool:
+        return bool(_FENCED_CODE_RE.search(text or ""))
