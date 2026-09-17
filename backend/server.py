@@ -236,7 +236,20 @@ def conversations_enabled() -> bool:
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
-    """应用生命周期：启动时无特殊动作；关闭时释放 PostgreSQL 连接池（若已创建）。"""
+    """应用生命周期：启动时后台预热 inproc runtime（可关）；关闭时释放 PG 池。"""
+    if getenv("OMNISCIENT_WARMUP", "1") != "0":
+
+        def _warmup_thread() -> None:
+            time.sleep(20)  # 让启动期的初始化（PG/检索索引）先跑完
+            try:
+                from adapters.factory import warm_all_users
+
+                done = warm_all_users()
+                print(f"[warmup] inproc 预热完成：{done} 个用户", flush=True)
+            except Exception as exc:  # noqa: BLE001 — 预热失败不影响服务
+                print(f"[warmup] 失败（忽略）: {exc!r}", flush=True)
+
+        threading.Thread(target=_warmup_thread, daemon=True, name="inproc-warmup").start()
     yield
     try:
         import conversations as cv
@@ -526,7 +539,13 @@ def build_app() -> FastAPI:
         title_candidate = payload.message.strip().replace("\n", " ")[:20]
 
         try:
-            result = service.chat(user, payload.message)
+            # conv_key = PG 会话 id：同会话续传轮次历史，新会话从零开始
+            # （无会话存储时 None → 裸调用语义，行为与旧版一致；
+            #  PG 返回的 id 是 UUID 对象，统一转字符串）
+            result = service.chat(
+                user, payload.message,
+                conv_key=str(conv_info["id"]) if conv_info else None,
+            )
         except RateLimitedError as exc:
             raise HTTPException(status_code=429, detail=str(exc))
         except Exception:

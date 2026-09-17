@@ -62,3 +62,23 @@ def get_knowledge_retriever() -> KnowledgeRetriever | None:
     from adapters.knowledge_retriever import LocalKnowledgeRetriever
 
     return LocalKnowledgeRetriever.open()
+
+
+def warm_all_users(interval: float = 3.0) -> int:
+    """对所有注册用户各跑一轮 inproc 预热（服务启动后的后台线程调用）。
+
+    直接用 InprocOhmoGateway 而非组装链：预热只关心主路径的冷启动成本，
+    不需要护栏包装（不发消息）。返回成功预热的用户数。
+    """
+    import time
+
+    import users as users_mod
+    from adapters.ohmo_gateway import InprocOhmoGateway
+
+    warmer = InprocOhmoGateway()
+    done = 0
+    for u in users_mod.list_users():
+        if warmer.warmup(u):
+            done += 1
+        time.sleep(interval)
+    return done

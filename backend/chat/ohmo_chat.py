@@ -43,6 +43,7 @@ for _p in (_BACKEND_DIR, _CHAT_DIR):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import conversation_history  # noqa: E402
 import proactive  # noqa: E402
 import mood as mood_mod  # noqa: E402
 from adapters.factory import build_default_gateway, get_knowledge_retriever, ohmo_available  # noqa: E402
@@ -198,7 +199,12 @@ def main(argv: list[str] | None = None) -> int:
                 merged, query=query_text, retriever=knowledge_retriever, user_home=user.home)
             # 危机陪伴守则最后前置（有危机时位于 prompt 最前端，安全最高优先）
             merged = crisis_mod.inject(merged, crisis_hit)
-            ok, reply = run_ohmo(merged, cont=session_started, user=user)
+            # CLI 也走轮次历史（key 固定 "cli"）：inproc 据此 restore 上下文
+            conversation_history.set_active(user.home, "cli")
+            try:
+                ok, reply = run_ohmo(merged, cont=session_started, user=user)
+            finally:
+                conversation_history.clear_active()
             if not ok:
                 print(f"⚠ {reply}\n", file=sys.stderr)
                 pending.append(line)  # 保留本轮内容，失败后下次合并重发
@@ -206,6 +212,8 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             pending = []
             session_started = True
+            conversation_history.append(user.home, "cli", "user", line)
+            conversation_history.append(user.home, "cli", "assistant", reply)
             # 回复节奏拟人：分几条打印，中间留"打字间隔"
             chunks, _ = maybe_typo(split_reply(reply))
             print(f"AI > {chunks[0]}\n")

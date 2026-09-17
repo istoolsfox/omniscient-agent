@@ -21,7 +21,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+import conversation_history
 import mood as mood_mod
+import usage as usage_mod
 from chat.decider import ReplyDecider
 from chat.ohmo_chat import MAX_PENDING, NUDGE_MIN_INTERVAL, RECENT_CAP
 from config import require_env
@@ -58,6 +60,9 @@ class ChatSession:
     pending: list[str] = field(default_factory=list)
     last_reply_ts: float = 0.0
     session_started: bool = False
+    # 当前绑定的会话键（PG conv_id / CLI 固定 key）。切换 = 新会话语义：
+    # subprocess 不再 --continue 续旧 session，decider 上下文从历史文件重载
+    conv_key: str | None = None
 
 
 class MultiUserChatService:
@@ -150,8 +155,13 @@ class MultiUserChatService:
         """pending 超过上限时丢弃最旧的消息，防无限增长（M1）。"""
         return pending[-MAX_PENDING:] if len(pending) > MAX_PENDING else pending
 
-    def chat(self, user: User, message: str) -> dict[str, Any]:
-        """处理一条用户消息，返回 {decision, ok, reply, pending, ...}。"""
+    def chat(self, user: User, message: str, conv_key: str | None = None) -> dict[str, Any]:
+        """处理一条用户消息，返回 {decision, ok, reply, pending, ...}。
+
+        conv_key：会话键（PG conv_id；None=无会话存储的裸调用）。
+        同键 → 续传该会话历史（inproc restore + decider 上下文）；
+        换键 → 新会话语义，不引用旧会话内容。
+        """
         # NUL 字节会让 subprocess 参数构造直接抛 ValueError，入口统一剥掉
         message = message.strip().replace("\x00", "")
         if not message:
@@ -165,6 +175,15 @@ class MultiUserChatService:
                 raise RateLimitedError(retry_after)
 
         with self._session(user.user_id) as sess:
+            # 会话切换：重置连续性 + 从历史文件恢复决策上下文（服务重启后
+            # decider 也能看到本会话此前的对话，不再"冷启动误判倾诉节奏"）
+            if sess.conv_key != conv_key:
+                sess.conv_key = conv_key
+                sess.session_started = False
+                sess.pending = []
+                if conv_key:
+                    restored = conversation_history.load(user.home, conv_key, max_messages=16)
+                    sess.recent = [{"role": m["role"], "content": m["text"]} for m in restored]
             now = time.monotonic()
             gap = now - sess.last_reply_ts if sess.last_reply_ts else 0.0
 
@@ -197,8 +216,20 @@ class MultiUserChatService:
                 # 危机陪伴守则最后前置（有危机时位于 prompt 最前端，安全最高优先）
                 merged = crisis.inject(merged, crisis_hit)
                 _t0 = time.monotonic()
-                ok, reply = self._gateway.generate_reply(merged, cont=sess.session_started, user=user)
+                # 线程局部传递当前会话：inproc 网关据此加载 restore_messages。
+                # 网关签名不变，subprocess/测试 stub 零感知。线程池线程复用，
+                # 必须在 finally 里清掉，避免泄漏到同线程的下一个请求。
+                conversation_history.set_active(user.home, conv_key)
+                try:
+                    ok, reply = self._gateway.generate_reply(merged, cont=sess.session_started, user=user)
+                finally:
+                    conversation_history.clear_active()
                 gen_secs = time.monotonic() - _t0
+                # 主回复耗时入用量表（此前只有 decider 等组件有延迟记录）
+                usage_mod.record_usage(
+                    user.user_id, "chat", model="ohmo",
+                    latency_ms=int(gen_secs * 1000), detail=f"chars={len(reply) if ok else 0}",
+                )
                 if not ok:
                     sess.pending.append(message)  # 失败保留，下次合并重发
                     sess.pending = self._cap_pending(sess.pending)
@@ -211,6 +242,11 @@ class MultiUserChatService:
                     }
                 sess.pending = []
                 sess.session_started = True
+                # 轮次历史落盘（用户原话 + 干净回复，不含护栏/手册注入），
+                # 供同会话后续轮次 restore 与服务重启后的上下文恢复
+                if conv_key:
+                    conversation_history.append(user.home, conv_key, "user", message)
+                    conversation_history.append(user.home, conv_key, "assistant", reply)
                 sess.recent.append({"role": "assistant", "content": reply})
                 if len(sess.recent) > RECENT_CAP:
                     sess.recent = sess.recent[-RECENT_CAP:]

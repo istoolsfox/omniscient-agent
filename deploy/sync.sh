@@ -68,7 +68,19 @@ if [ "$MODE" = "check" ]; then
   exit 0
 fi
 
-echo "== [3/4] 重启服务 =="
+# 部署前测试门：服务器上跑 pytest（~16s），红了不重启（SKIP_TESTS=1 跳过）
+if [ "${SKIP_TESTS:-0}" != "1" ]; then
+  echo "== [3/5] 服务器端测试 =="
+  if ! ssh -o BatchMode=yes "$SSH_HOST" "cd $REMOTE_BASE/backend && .venv/bin/python -m pytest tests -q"; then
+    echo "❌ 服务器端测试未通过，中止重启（代码已同步但服务保持旧版本运行）"
+    echo "   修复后重新 sync；确认要带病上线用 SKIP_TESTS=1 ./deploy/sync.sh"
+    exit 1
+  fi
+else
+  echo "== [3/5] 服务器端测试（SKIP_TESTS=1，跳过）=="
+fi
+
+echo "== [4/5] 重启服务 =="
 # 部署保险：确认服务器 .env 关键行仍在（防止 .env 被意外覆盖后带病重启）
 ssh "$SSH_HOST" "grep -q '^OMNISCIENT_ALLOWED_HOSTS=' $REMOTE_BASE/backend/.env" \
   || { echo "❌ 服务器 .env 缺 OMNISCIENT_ALLOWED_HOSTS，中止重启（见 deploy/README.md）"; exit 1; }
@@ -76,7 +88,7 @@ ssh "$SSH_HOST" 'sudo systemctl restart ohmo-agent && sleep 4 && sudo systemctl 
 # 主动关怀守护（装了才重启；unit 文件在 deploy/ohmo-proactive.service，安装见其头部注释）
 ssh "$SSH_HOST" 'if systemctl list-unit-files --type=service | grep -q "^ohmo-proactive"; then sudo systemctl restart ohmo-proactive && sudo systemctl is-active ohmo-proactive; else echo "ohmo-proactive 未安装，跳过"; fi'
 
-echo "== [4/4] 健康检查 =="
+echo "== [5/5] 健康检查 =="
 sleep 2
 # 公网 8000 已收口（防火墙只放 22/80/443）：健康检查走 nginx HTTPS 正门（自签证书 -k）
 code=$(curl -sk --noproxy '*' --max-time 8 -o /dev/null -w "%{http_code}" "https://$(ssh -G "$SSH_HOST" 2>/dev/null | awk '/^hostname /{print $2; exit}' 2>/dev/null)/health" 2>/dev/null || echo "")

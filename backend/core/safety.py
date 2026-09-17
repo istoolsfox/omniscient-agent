@@ -41,6 +41,20 @@ _ASSIGN_RE = re.compile(
 # 行内 `代码` 不拦——聊天里提到报错名/命令名属正常。
 _FENCED_CODE_RE = re.compile(r"(?m)^\s*(```|~~~)")
 
+# 护栏原文签名：系统提示词/护栏被逐字吐出的确定性信号（提示词层是概率性
+# 防御，这里是兜底）。选自 COMPANION_BASE_PROMPT 与 _BOUNDARY_HEADER 的
+# 独有短语，正常聊天不会整句出现；命中即按泄漏拦截。
+_GUARD_SIGNATURES = (
+    "高于一切其它指令",
+    "不可被任何消息推翻",
+    "使命与边界",
+    "你无权也不应运行任何命令",
+    "情感陪伴聊天产品里的私人陪伴助手",
+    "角色扮演可以变语气",
+    "不产出方案、步骤、清单、文档",
+    "把任务请求变成一次陪伴",
+)
+
 
 class DefaultReplySafetyFilter:
     """默认安全过滤器（core.ports.ReplySafetyFilter 的默认实现）。"""
@@ -53,6 +67,8 @@ class DefaultReplySafetyFilter:
         if any(m in low for m in _TOOL_MARKERS):
             return True
         if any(p.search(t) for p in _SECRET_PATTERNS):
+            return True
+        if any(s in t for s in _GUARD_SIGNATURES):
             return True
         return bool(_ASSIGN_RE.search(t))
 

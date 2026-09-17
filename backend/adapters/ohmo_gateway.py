@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 from config import getenv, ohmo_bin, openharness_src
 from core.ports import OhmoGateway, ReplySafetyFilter
 from core.safety import DefaultReplySafetyFilter
+import conversation_history
 from users import env_swap_lock, user_env, user_lock
 
 if TYPE_CHECKING:
@@ -203,6 +204,10 @@ class InprocOhmoGateway:
             # 陪伴基座替换编码基座：话题约束（只陪伴不出交付物）是产品定位级
             # 边界，写进系统提示词最高优先级，而非依赖用户消息前的护栏前缀
             system_prompt = build_companion_system_prompt(root)
+            # 轮次记忆：multi_user 在线程局部设置了当前会话 → 恢复该会话历史
+            # （此前 inproc 每轮空历史，用户长期"每条消息都失忆"）
+            home, conv_key = conversation_history.active()
+            restore_messages = conversation_history.restore_payload(home, conv_key)
             extra_skill_dirs, extra_plugin_roots = _ohmo_extra_roots(root)
             bundle = await build_runtime(
                 model=getenv("CHAT_MODEL") or None,
@@ -210,6 +215,7 @@ class InprocOhmoGateway:
                 system_prompt=system_prompt,
                 active_profile=PROFILE,
                 session_backend=OhmoSessionBackend(root),
+                restore_messages=restore_messages,
                 extra_skill_dirs=extra_skill_dirs,
                 extra_plugin_roots=extra_plugin_roots,
                 memory_backend=create_memory_command_backend(root),
@@ -247,6 +253,63 @@ class InprocOhmoGateway:
         # 超时异常向上传播给 generate_reply（给出明确的"生成超时"文案，
         # 而不是误报"空回复"）；_go 的 finally 保证 bundle 被释放。
         return await asyncio.wait_for(_go(), timeout=self._timeout)
+
+    def warmup(self, user: User) -> bool:
+        """预热一轮空 runtime（build+start+close，不提交消息、不烧 token）。
+
+        目的：吃掉首条真实消息的冷启动成本（imports/plugins/settings/
+        provider client 初始化，实测首条 ~4.4s vs 热态 ~1.5s）。启动后由
+        server 的后台线程对每个注册用户各跑一次。失败静默——预热只是优化。
+
+        刻意不做 runtime 常驻池化：asyncio.run 每次新事件循环，跨循环复用
+        bundle（loop 绑定的 client/task）风险高；每轮独立 build 换隔离干净。
+        """
+        try:
+            with _INPROC_LOCK, sandbox_env(user_env(user)), user_lock(user):
+                asyncio.run(asyncio.wait_for(self._warm(user), timeout=self._timeout))
+            return True
+        except Exception as exc:  # noqa: BLE001 — 预热失败不影响主流程
+            print(f"[InprocOhmoGateway] warmup 失败（忽略）: {exc!r}", flush=True)
+            return False
+
+    async def _warm(self, user: User) -> None:
+        _inject_openharness_paths()
+        try:
+            from openharness.ui.runtime import build_runtime, close_runtime, start_runtime
+            from ohmo.memory import create_memory_command_backend
+            from ohmo.runtime import OhmoSessionBackend, _ohmo_extra_roots
+            from ohmo.workspace import get_memory_dir, get_sessions_dir, initialize_workspace
+        except ImportError as exc:
+            raise _InprocUnavailable(f"openharness/ohmo 不可导入: {exc}") from exc
+
+        from core.companion_prompt import build_companion_system_prompt
+
+        root = initialize_workspace(str(user.home / ".ohmo"))
+        extra_skill_dirs, extra_plugin_roots = _ohmo_extra_roots(root)
+        bundle = await build_runtime(
+            model=getenv("CHAT_MODEL") or None,
+            max_turns=None,
+            system_prompt=build_companion_system_prompt(root),
+            active_profile=PROFILE,
+            session_backend=OhmoSessionBackend(root),
+            extra_skill_dirs=extra_skill_dirs,
+            extra_plugin_roots=extra_plugin_roots,
+            memory_backend=create_memory_command_backend(root),
+            include_project_memory=False,
+            enforce_max_turns=False,
+            permission_mode="plan",
+            enable_tools=False,
+            autodream_context={
+                "memory_dir": str(get_memory_dir(root)),
+                "session_dir": str(get_sessions_dir(root)),
+                "app_label": "ohmo personal memory",
+                "runner_module": "ohmo",
+            },
+        )
+        try:
+            await start_runtime(bundle)
+        finally:
+            await close_runtime(bundle)
 
 
 class _InprocUnavailable(RuntimeError):

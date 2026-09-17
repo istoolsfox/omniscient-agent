@@ -131,3 +131,33 @@ ssh toolsfox-ohmo 'sudo cp ~/omniscient-agent/deploy/ohmo-proactive.service /etc
 ### 3. 登录接口已切 POST
 token 不再走 URL query（旧 GET /v1/auth/login 仅兼容保留）。前端已切换，
 nginx 访问日志不会再出现 token。
+
+### 4. 健康告警（2026-09-17 上线）
+`backend/scripts/health_alert.py` 由服务器 crontab 每 5 分钟巡检
+（ohmo-agent / ohmo-proactive systemd 状态 + /health），异常推送飞书。
+```bash
+# 1) 飞书群里加"自定义机器人"，拿到 webhook URL
+# 2) 写进服务器 .env：
+ssh toolsfox-ohmo 'vi ~/omniscient-agent/backend/.env'   # 加 FEISHU_WEBHOOK_URL=https://open.feishu.cn/...
+# 3) 装 crontab（已安装过就跳过）：
+ssh toolsfox-ohmo 'crontab -l | grep -q health_alert || (crontab -l 2>/dev/null; echo "*/5 * * * * cd ~/omniscient-agent/backend && set -a && . ./.env && set +a && .venv/bin/python scripts/health_alert.py >> .health_alert.log 2>&1") | crontab -'
+# 4) 手动验证一次：ssh toolsfox-ohmo 'cd ~/omniscient-agent/backend && set -a && . ./.env && set +a && .venv/bin/python scripts/health_alert.py'
+```
+- 未配 webhook 时只写 `.health_alert.log`（不阻塞）；恢复时会发恢复通知。
+- 持续异常每 30 分钟重发一次，不刷屏。
+
+### 5. 正式域名 + 免费 HTTPS 证书（待办，需先买域名）
+当前自签证书，新用户首访要点"高级→继续访问"。有域名后：
+```bash
+# 1) 域名 DNS 加 A 记录指向 118.178.142.2
+# 2) 服务器装 certbot 并签发（nginx 插件自动改配置）：
+ssh toolsfox-ohmo 'sudo apt install -y certbot python3-certbot-nginx && sudo certbot --nginx -d 你的域名'
+# 3) 服务器 backend/.env 的 OMNISCIENT_ALLOWED_HOSTS 加上域名，./deploy/sync.sh 重启生效
+# 4) 续期自动（certbot 定时任务），可用 sudo certbot renew --dry-run 验证
+```
+换掉自签证书后，浏览器不再弹警告，分享链接/邮件里的可信度也会正常。
+
+### 6. 部署测试门（2026-09-17 上线）
+`sync.sh` 在重启前会先在服务器上跑 `pytest tests -q`（约 20s），
+红了直接中止（代码已同步但服务保持旧版本）。紧急情况可 `SKIP_TESTS=1 ./deploy/sync.sh` 带病上线。
+服务器 venv 需有 pytest：`.venv/bin/pip install -r requirements-dev.txt`（一次性）。
