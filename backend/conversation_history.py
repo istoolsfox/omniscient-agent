@@ -21,6 +21,7 @@ restore_messages——线上用户长期处于"每条消息都失忆"状态（�
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 import time
@@ -33,6 +34,11 @@ _KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 # 回放上限：12 轮（24 条）× 每条 1600 字符 ≈ 38k 字符，DeepSeek 64k 窗口内
 _MAX_MESSAGES = 24
 _MAX_CHARS_PER = 1600
+
+# 文件轮转：append 后超过 2MB 即原子重写只保留尾部 500 条——
+# 否则聊几万条后每轮 restore 的尾部扫描窗口越扫越大，磁盘也无限涨
+_ROTATE_BYTES = 2 * 1024 * 1024
+_ROTATE_KEEP_LINES = 500
 
 
 class _Active(threading.local):
@@ -83,24 +89,49 @@ def append(home: Path, conv_key: str | None, role: str, text: str) -> None:
     try:
         with path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        if path.stat().st_size > _ROTATE_BYTES:
+            _rotate(path)
     except OSError:
         pass  # 磁盘/权限问题不阻塞聊天
 
 
+def _rotate(path: Path) -> None:
+    """超阈值时原子重写，只保留尾部 _ROTATE_KEEP_LINES 行。"""
+    from users import tail_lines
+
+    lines = tail_lines(path, max_lines=_ROTATE_KEEP_LINES, max_bytes=_ROTATE_BYTES)
+    if not lines:
+        return
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def remove(home: Path, conv_key: str | None) -> None:
+    """删除会话时同步删掉明文历史文件（隐私：'删除'必须真的删干净）。"""
+    path = _history_path(home, conv_key) if conv_key else None
+    if path is None:
+        return
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def load(home: Path, conv_key: str | None, *, max_messages: int = _MAX_MESSAGES) -> list[dict[str, str]]:
-    """读会话最近的消息 [{"role","text"}]，按时间正序。任何失败返回空。"""
+    """读会话最近的消息 [{"role","text"}]，按时间正序。任何失败返回空。
+
+    尾部回扫而非全量读：文件轮转之间可能仍有上百条，逐块倒扫描
+    （users.tail_lines）保证读取成本只跟需要的条数相关。
+    """
     path = _history_path(home, conv_key) if conv_key else None
     if path is None or not path.exists():
         return []
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return []
+    from users import tail_lines
+
+    raw = tail_lines(path, max_lines=max_messages, max_bytes=512 * 1024)
     out: list[dict[str, str]] = []
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
+    for line in raw:
         try:
             d = json.loads(line)
         except json.JSONDecodeError:

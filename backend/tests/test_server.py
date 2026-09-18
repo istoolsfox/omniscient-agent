@@ -76,6 +76,20 @@ class ServerTestCase(unittest.TestCase):
         self.assertTrue(r.json()["ok"])
         self.assertEqual(r.json()["reply"], "模拟回复")
 
+        # 自助轮换：新 token 生效、旧 token 立即作废、身份保持（非 staff）
+        r = client.post("/v1/auth/rotate/alice", headers=alice_headers)
+        self.assertEqual(r.status_code, 200, r.text)
+        new_token = r.json()["token"]
+        self.assertNotEqual(new_token, alice_token)
+        r = client.post("/v1/chat/alice", json={"message": "还在吗"},
+                        headers={"Authorization": f"Bearer {new_token}"})
+        self.assertEqual(r.status_code, 200, r.text)
+        r = client.post("/v1/chat/alice", json={"message": "旧token应失效"},
+                        headers=alice_headers)
+        self.assertEqual(r.status_code, 401)
+        alice_token = new_token
+        alice_headers = {"Authorization": f"Bearer {new_token}"}
+
         # 用 alice 的 token 访问他人（nobody）路径 → 401（token 与路径 user 不匹配）
         r = client.post("/v1/chat/nobody", json={"message": "hi"}, headers=alice_headers)
         self.assertEqual(r.status_code, 401)

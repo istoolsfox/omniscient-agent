@@ -134,6 +134,10 @@ class SedimentService:
                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
                )"""
         )
+        # 摘要独立水位线（增量合并用）：老库懒加列，幂等
+        conn.execute(
+            "ALTER TABLE sediment_state ADD COLUMN IF NOT EXISTS summary_msg_id BIGINT NOT NULL DEFAULT 0"
+        )
 
     def get_watermark(self, conv_id: str) -> int:
         import conversations as cv
@@ -156,6 +160,29 @@ class SedimentService:
                    ON CONFLICT (conversation_id)
                    DO UPDATE SET last_msg_id = EXCLUDED.last_msg_id, updated_at = now()""",
                 (conv_id, last_msg_id),
+            )
+
+    def _get_summary_mark(self, conv_id: str) -> int:
+        import conversations as cv
+
+        with cv.pool().connection() as conn:
+            self._ensure_table(conn)
+            row = conn.execute(
+                "SELECT summary_msg_id FROM sediment_state WHERE conversation_id=%s", (conv_id,)
+            ).fetchone()
+        return int(row["summary_msg_id"]) if row else 0
+
+    def _set_summary_mark(self, conv_id: str, msg_id: int) -> None:
+        import conversations as cv
+
+        with cv.pool().connection() as conn:
+            self._ensure_table(conn)
+            conn.execute(
+                """INSERT INTO sediment_state (conversation_id, summary_msg_id)
+                   VALUES (%s, %s)
+                   ON CONFLICT (conversation_id)
+                   DO UPDATE SET summary_msg_id = EXCLUDED.summary_msg_id, updated_at = now()""",
+                (conv_id, msg_id),
             )
 
     # ---------- 主流程 ----------
@@ -206,19 +233,28 @@ class SedimentService:
 
     def _rolling_summary(self, client: Any, cv: Any, conv_id: str,
                          old_summary: str, user, result: dict[str, Any]) -> None:
-        """旧半段消息（除最近 recent_n 条）与已有摘要合并压缩。"""
+        """旧半段消息（除最近 recent_n 条）与已有摘要**增量**合并压缩。
+
+        旧版每次取"除最近 N 条外的全部历史"整体重算——千条会话每次沉淀
+        都千行 fetch + 全量重摘要。现在按 summary_msg_id 水位线只取
+        (上次摘要位置, 当前半段末尾] 的新增段（单次上限 200 条，积压由
+        后续沉淀逐次追平），与已有摘要合并。
+        """
         recent_n = int(getenv("CONTEXT_RECENT_MESSAGES", "12"))
+        summary_mark = self._get_summary_mark(conv_id)
         with cv.pool().connection() as conn:
-            old_rows = conn.execute(
-                """SELECT role, content FROM (
-                         SELECT id, role, content FROM messages
-                          WHERE conversation_id=%s ORDER BY id DESC OFFSET %s
-                   ) old ORDER BY old.id ASC""",
-                (conv_id, recent_n),
+            rows = conn.execute(
+                """SELECT id, role, content FROM (
+                       SELECT id, role, content FROM messages
+                        WHERE conversation_id=%s AND id > %s
+                        ORDER BY id DESC OFFSET %s LIMIT 200
+                   ) seg ORDER BY seg.id ASC""",
+                (conv_id, summary_mark, recent_n),
             ).fetchall()
-        old_text = "\n".join(f"{r['role']}: {str(r['content'])[:300]}" for r in old_rows)[:8000]
-        if not old_text:
+        if not rows:
             return
+        last_processed_id = int(rows[-1]["id"])
+        old_text = "\n".join(f"{r['role']}: {str(r['content'])[:300]}" for r in rows)[:8000]
         existing = f"已有摘要：\n{old_summary}\n\n" if old_summary else ""
         try:
             summary, _resp = self._chat(client, SUMMARY_SYSTEM_PROMPT,
@@ -226,6 +262,7 @@ class SedimentService:
                                         user=user)
             if summary:
                 cv.update_summary(conv_id, summary)
+                self._set_summary_mark(conv_id, last_processed_id)
                 result["summaryUpdated"] = True
         except Exception as exc:
             print(f"[warn] 摘要生成失败: {exc}")

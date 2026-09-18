@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -56,7 +57,25 @@ def append_event(user_home: Path, game: str, type_: str, data: dict | None = Non
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+    # 轮转：jsonl 只增不删会让磁盘无上限（限流下恶意用户仍可日增数百 MB）。
+    # 超 2MB 原子重写只留尾部 2000 行——分析只看近期行为，历史足够。
+    try:
+        if path.stat().st_size > 2 * 1024 * 1024:
+            _rotate(path)
+    except OSError:
+        pass
     return record
+
+
+def _rotate(path: Path) -> None:
+    from users import tail_lines
+
+    lines = tail_lines(path, max_lines=2000, max_bytes=2 * 1024 * 1024)
+    if not lines:
+        return
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def last_end_record(user_home: Path, game: str) -> dict | None:

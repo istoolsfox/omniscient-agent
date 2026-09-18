@@ -30,20 +30,20 @@ SESSION_GAP_MINUTES = 60  # 相邻终局间隔超过该值视为新会话
 
 # ---------- 读取 ----------
 
-def _read_events(user_home: Path, game: str) -> list[dict]:
+def _read_events(user_home: Path, game: str, *, max_lines: int = 800) -> list[dict]:
+    """尾部有界读取（users.tail_lines 回扫）：分析只看近期行为，
+    旧版全量读在大 jsonl 上是白付的 CPU/内存（analysis 端点可被反复触发）。"""
     path = user_home / GAMES_DIR / f"{game}.jsonl"
     if not path.exists():
         return []
+    from users import tail_lines
+
     rows: list[dict] = []
-    try:
-        with path.open(encoding="utf-8") as fh:
-            for raw in fh:
-                try:
-                    rows.append(json.loads(raw))
-                except json.JSONDecodeError:
-                    continue
-    except OSError:
-        return []
+    for raw in tail_lines(path, max_lines=max_lines, max_bytes=1024 * 1024):
+        try:
+            rows.append(json.loads(raw))
+        except json.JSONDecodeError:
+            continue
     return rows
 
 
@@ -438,10 +438,12 @@ _SUMMARY_FNS = {
 }
 
 
-def _timeline(user_home: Path, limit: int = 8) -> list[dict]:
+def _timeline(events: dict[str, list[dict]], limit: int = 8) -> list[dict]:
+    """最近对局轨迹。入参直接复用 analyze_user 已读的 events——
+    旧版这里对 6 个游戏文件再各读一遍（同请求双倍 IO）。"""
     items: list[dict] = []
-    for game in ALLOWED_GAMES:
-        for e in _read_events(user_home, game):
+    for game, rows in events.items():
+        for e in rows:
             if e.get("type") != "end":
                 continue
             items.append({"ts": e.get("ts", ""), "game": game,
@@ -465,6 +467,6 @@ def analyze_user(user_home: Path) -> dict:
         "profile": _build_profile(per_game, sessions),
         "achievements": _compute_achievements(per_game),
         "goals": _infer_goals(per_game),
-        "timeline": _timeline(user_home),
+        "timeline": _timeline(events),
         "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
     }

@@ -30,7 +30,7 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 from config import getenv, ohmo_bin, ohmo_python, require_env  # noqa: E402
-from users import User, env_swap_lock, list_users, read_session_log, user_env, user_lock  # noqa: E402
+from users import User, env_swap_lock, list_users, user_env, user_lock  # noqa: E402
 
 WATERMARK_FILE = "sessions/.watermark"
 PENDING_FILE = "sessions/.pending_messages.json"
@@ -103,17 +103,32 @@ def extract_memories(user: User, messages: list[str]) -> dict[str, Any]:
 
 
 def run_evolution_cycle(user: User) -> dict[str, Any]:
-    """对单个用户跑一次进化循环。"""
+    """对单个用户跑一次进化循环。
+
+    水位线语义 = chat.jsonl 的**物理行数**（而非"可解析记录数"）：
+    旧版按解析成功的条数索引，一行截断/坏日志就会让所有后续索引前移，
+    水位线错位后静默永久跳过待提炼消息（或重复提炼）。物理行号与文件
+    内容一一对应，坏行只影响该行本身的消息提取，不影响对齐。
+    """
+    path = user.home / "sessions" / "chat.jsonl"
     with user_lock(user):
-        rows = read_session_log(user)
+        raw_lines = _read_physical_lines(path)
         watermark = _watermark(user)
-        new_rows = rows[watermark:]
-        if not new_rows:
+        new_lines = raw_lines[watermark:]
+        if not new_lines:
             return {"user": user.user_id, "status": "no_new_sessions", "count": 0, "reason": ""}
-        messages = [r["content"] for r in new_rows if r.get("role") == "user"][-MAX_MESSAGES_PER_CYCLE:]
+        messages: list[str] = []
+        for raw in new_lines:
+            try:
+                row = json.loads(raw)
+            except json.JSONDecodeError:
+                continue  # 坏行：跳过其内容，但物理行号已被计数，对齐不受影响
+            if row.get("role") == "user" and row.get("content"):
+                messages.append(row["content"])
+        messages = messages[-MAX_MESSAGES_PER_CYCLE:]
         # 水位线只推进到本次快照末尾：提炼期间（子进程最长 300 秒）新追加的消息
         # 留给下一轮，绝不能被误标为"已处理"（否则永久丢失）
-        target_watermark = len(rows)
+        target_watermark = len(raw_lines)
         if not messages:
             _set_watermark(user, target_watermark)
             return {"user": user.user_id, "status": "skipped_no_user_msgs", "count": 0, "reason": ""}
@@ -125,6 +140,14 @@ def run_evolution_cycle(user: User) -> dict[str, Any]:
             return {"user": user.user_id, "status": "failed", **result}
         _set_watermark(user, max(_watermark(user), target_watermark))
     return {"user": user.user_id, "status": "ok", **result}
+
+
+def _read_physical_lines(path: Path) -> list[str]:
+    """读会话日志的物理行（保留空/坏行占位，供行号对齐）。"""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
 
 
 def run_daemon(interval_seconds: float) -> None:
@@ -144,12 +167,30 @@ def run_daemon(interval_seconds: float) -> None:
             break
 
 
+def _suspicious(text: str) -> bool:
+    """复用 sediment 的记忆投毒过滤（conversations._suspicious_fact）。
+
+    evolution 是第二条"对话 → 长期记忆"管线，此前没挂这道过滤——
+    注入措辞一旦被提炼成"事实"写入 .ohmo/memory，会被后续每轮聊天的
+    系统提示词反复读回。与 sediment 走同一判定，防线不分路径。
+    """
+    try:
+        from conversations import _suspicious_fact
+    except Exception:  # conversations 不可用时宁可保守全拦（宁可少记，不可记毒）
+        return True
+    return _suspicious_fact(text)
+
+
 def _worker_extract(user_id: str, messages_file: str) -> int:
     """子进程模式：在已隔离的环境里执行提炼并打印 JSON 结果。"""
     from users import get_user
 
     user = get_user(user_id)
     messages = json.loads(Path(messages_file).read_text(encoding="utf-8"))
+    # 提炼前先净化源消息：注入措辞根本不进提炼器
+    dropped = len(messages)
+    messages = [m for m in messages if isinstance(m, str) and not _suspicious(m)]
+    dropped -= len(messages)
 
     try:
         from config import ensure_openharness_importable
@@ -187,7 +228,12 @@ def _worker_extract(user_id: str, messages_file: str) -> int:
             records = getattr(result, "records", ())
             synced = 0
             sync_errors: list[str] = []
+            skipped_poison = 0
             for rec in records:
+                # 写入前二次净化：提炼器本身也可能把注入措辞带进 title/body
+                if _suspicious(rec.title) or _suspicious(getattr(rec, "body", "")):
+                    skipped_poison += 1
+                    continue
                 try:
                     add_memory_entry(
                         workspace=str(user.home / ".ohmo"),
@@ -204,6 +250,8 @@ def _worker_extract(user_id: str, messages_file: str) -> int:
                 "sync_errors": sync_errors[:5],
                 "skipped": bool(getattr(result, "skipped", False)),
                 "reason": str(getattr(result, "reason", "") or ""),
+                "dropped_source": dropped,
+                "skipped_poison": skipped_poison,
             }
         finally:
             await client.close()

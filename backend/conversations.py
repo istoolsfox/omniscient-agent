@@ -150,6 +150,31 @@ def delete_conversation(conv_id: str, user_id: str) -> bool:
     return cur.rowcount > 0
 
 
+def purge_user_data(user_id: str) -> bool:
+    """清掉该用户在 PG 的全部数据（删用户 remove_data=True 时调用）。
+
+    修"删除用户不清 PG"：此前只删沙箱与注册表，PG 里的会话/消息/事件/
+    用量全部残留——同 user_id 重建后新用户直接看到前任全部记录。
+    返回是否执行了清理（无 DATABASE_URL 时 False，调用方无需关心）。
+    messages 随 conversations 级联删除；sediment_state 是孤儿水位线，按
+    会话归属联动清理。任何失败向上抛（删除宁可失败，不可谎报成功）。
+    """
+    if not (os.environ.get("DATABASE_URL") or "").strip():
+        return False
+    with pool().connection() as conn:
+        conn.execute(
+            """DELETE FROM sediment_state WHERE conversation_id IN (
+                   SELECT id FROM conversations WHERE user_id = %s)""",
+            (user_id,),
+        )
+        conn.execute("DELETE FROM conversations WHERE user_id = %s", (user_id,))
+        conn.execute("DELETE FROM user_events WHERE user_id = %s", (user_id,))
+        conn.execute("DELETE FROM mood_logs WHERE user_id = %s", (user_id,))
+        conn.execute("DELETE FROM location_events WHERE user_id = %s", (user_id,))
+        conn.execute("DELETE FROM llm_usage WHERE user_id = %s", (user_id,))
+    return True
+
+
 # ---------------- 消息 ----------------
 
 def append_message(conv_id: str, role: str, content: str, model: str | None = None) -> int:
@@ -348,7 +373,8 @@ def should_sediment(conv_id: str, every_n_user_msgs: int | None = None) -> bool:
     """边界条件：每 N 条用户消息整点触发。N 来自环境变量 SEDIMENT_EVERY_USER_MSGS。"""
     n = every_n_user_msgs or int(os.environ.get("SEDIMENT_EVERY_USER_MSGS", "4"))
     n = max(1, n)
-    return user_message_count(conv_id) > 0 and user_message_count(conv_id) % n == 0
+    count = user_message_count(conv_id)  # 只查一次（旧版同表达式查了两遍库）
+    return count > 0 and count % n == 0
 
 
 # ---------------- 会话搜索（pg_trgm 模糊检索） ----------------

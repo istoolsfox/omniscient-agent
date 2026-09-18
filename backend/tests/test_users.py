@@ -91,6 +91,19 @@ class UsersTestCase(unittest.TestCase):
         self.assertEqual(got.home.resolve(), (self.root / "users" / "tampered").resolve())
         self.assertNotEqual(str(got.home), "/tmp/evil-destination")
 
+    def test_staff_batch_authenticate(self) -> None:
+        """站长 token 批量校验：命中返回 staff 用户；错 token / 空 / 非 staff 均拒绝。"""
+        plain_token = users.create_user("boss", is_staff=True).auth_token
+        users.create_user("worker")  # 非 staff：其 token 不应通过站长校验
+
+        hit = users.authenticate_staff_token(plain_token)
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit.user_id, "boss")
+        self.assertTrue(hit.is_staff)
+
+        self.assertIsNone(users.authenticate_staff_token("definitely-not-a-token"))
+        self.assertIsNone(users.authenticate_staff_token(""))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -161,3 +161,17 @@ ssh toolsfox-ohmo 'sudo apt install -y certbot python3-certbot-nginx && sudo cer
 `sync.sh` 在重启前会先在服务器上跑 `pytest tests -q`（约 20s），
 红了直接中止（代码已同步但服务保持旧版本）。紧急情况可 `SKIP_TESTS=1 ./deploy/sync.sh` 带病上线。
 服务器 venv 需有 pytest：`.venv/bin/pip install -r requirements-dev.txt`（一次性）。
+
+### 7. 备份异副本（2026-09-18 上线，Mac 端自动拉取）
+服务器每日备份只在本机 = 机房一盘全丢。本机 LaunchAgent 每 6 小时执行
+`deploy/pull_backup.sh` 把备份 rsync 到 `~/Backups/ohmo-agent/`：
+```bash
+# 已安装：~/Library/LaunchAgents/com.toolsfox.ohmo-backup-pull.plist
+# 查看/管理：
+launchctl print gui/$(id -u)/com.toolsfox.ohmo-backup-pull | grep -E "state|run interval"
+launchctl kickstart gui/$(id -u)/com.toolsfox.ohmo-backup-pull   # 立即拉一次
+tail -5 ~/Backups/ohmo-agent/pull-launchd.log
+# 注意：Mac 合盖/休眠时跳过该轮，唤醒后 launchd 会补跑；换 Mac 时需重装 plist
+```
+恢复演练（在服务器）：`zcat ohmo-db-日期.sql.gz | psql ohmo` + 解开 users-sandbox tar 回 `~/.omniscient/users/`。
+2026-09-18 已全量校验：30 个备份包（14 天 DB + 沙箱）完整可用。

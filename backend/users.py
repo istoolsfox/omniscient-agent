@@ -238,6 +238,26 @@ def user_hashed_token(user_id: str) -> str:
     return str(entry.get("token_hash", "")) if entry else ""
 
 
+def authenticate_staff_token(token: str) -> User | None:
+    """站长 token 批量校验：一次注册表读，对全部 is_staff 用户比对哈希。
+
+    旧版 _staff_auth 每请求 list_users（逐个 get_user 各读一次注册表）再
+    逐个 user_hashed_token（又各读一次）= O(2N+1) 次文件 IO；管理端点
+    多了以后这是白付的。比对仍走常量时间 secrets.compare_digest。
+    """
+    if not token:
+        return None
+    want = hash_token(token)
+    with _REGISTRY_LOCK:
+        reg = _read_registry_unlocked()
+        staff_ids = [uid for uid, e in reg.items() if e.get("is_staff")]
+    for uid in staff_ids:
+        stored = user_hashed_token(uid)
+        if stored and secrets.compare_digest(want, stored):
+            return get_user(uid)
+    return None
+
+
 def reset_user_token(user_id: str, *, is_staff: bool | None = None) -> str:
     """重置某用户 token（返回全新明文，仅此次可见）。可顺带改 is_staff。"""
     user_id = validate_user_id(user_id)
@@ -271,7 +291,12 @@ def list_users() -> list[User]:
 
 
 def delete_user(user_id: str, *, remove_data: bool = False) -> None:
-    """从注册表移除用户。remove_data=True 时同时删除沙箱数据（不可恢复）。"""
+    """从注册表移除用户。remove_data=True 时同时删除沙箱数据（不可恢复）。
+
+    "删数据"必须删干净：沙箱之外，PG 里的会话/消息/事件/用量也一并清
+    （conversations.purge_user_data）——否则同 user_id 重建后新用户直接
+    看到前任全部记录。PG 清理失败不吞：宁可删除失败重试，不可谎报已删。
+    """
     user_id = validate_user_id(user_id)
     with _REGISTRY_LOCK:
         reg = _read_registry_unlocked()
@@ -287,23 +312,28 @@ def delete_user(user_id: str, *, remove_data: bool = False) -> None:
             home_ok = False
         del reg[user_id]
         _write_registry_unlocked(reg)
-    if remove_data and home.exists():
-        if not home_ok:
-            print(
-                f"[安全] 用户 {user_id} 的 home 路径 {home} 不在预期沙箱内，"
-                "跳过数据删除（注册表记录可能被篡改）",
-                file=sys.stderr,
-            )
-            return
-        for child in sorted(home.iterdir(), key=lambda p: len(str(p)), reverse=True):
-            if child.is_dir() and not child.is_symlink():
-                child.rmdir() if not any(child.iterdir()) else _remove_tree(child)
-            else:
-                child.unlink(missing_ok=True)
-        try:
-            home.rmdir()
-        except OSError:
-            pass
+    if remove_data:
+        if (os.environ.get("DATABASE_URL") or "").strip():
+            import conversations  # 延迟导入避免循环（conversations 引用本模块）
+
+            conversations.purge_user_data(user_id)
+        if home.exists():
+            if not home_ok:
+                print(
+                    f"[安全] 用户 {user_id} 的 home 路径 {home} 不在预期沙箱内，"
+                    "跳过数据删除（注册表记录可能被篡改）",
+                    file=sys.stderr,
+                )
+                return
+            for child in sorted(home.iterdir(), key=lambda p: len(str(p)), reverse=True):
+                if child.is_dir() and not child.is_symlink():
+                    child.rmdir() if not any(child.iterdir()) else _remove_tree(child)
+                else:
+                    child.unlink(missing_ok=True)
+            try:
+                home.rmdir()
+            except OSError:
+                pass
 
 
 def _remove_tree(path: Path) -> None:

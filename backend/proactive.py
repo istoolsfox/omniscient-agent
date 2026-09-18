@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 import sys
 import time
@@ -502,8 +503,10 @@ def generate_message(
         try:
             import usage as usage_mod
             _u = getattr(resp, "usage", None)
+            # 不从环境兜底取 user_id：inproc 环境交换窗口期会读到被换入用户
+            # 的 OMNISCIENT_USER（统计错账）——宁可记 unknown 也不张冠李戴
             usage_mod.record_usage(
-                user_id or getenv("OMNISCIENT_USER", "unknown"), "proactive",
+                user_id or "unknown", "proactive",
                 model=model or getenv("CHAT_MODEL", "deepseek-v4-flash"),
                 prompt_tokens=int(getattr(_u, "prompt_tokens", 0) or 0),
                 completion_tokens=int(getattr(_u, "completion_tokens", 0) or 0),
@@ -522,7 +525,11 @@ def generate_message(
 
 
 def append_outbox(user_home: Path, trigger: str, text: str, *, now: datetime | None = None) -> dict:
-    """把主动消息追加到 outbox.jsonl，返回这条记录。"""
+    """把主动消息追加到 outbox.jsonl，返回这条记录。
+
+    超 1MB 原子轮转只留尾部 800 行：read_outbox 按行号全扫，
+    文件无限增长会让每 20s 一次的轮询越扫越贵。
+    """
     record = {
         "id": int(time.time() * 1000),
         "ts": (now or now_local()).astimezone().isoformat(timespec="seconds"),
@@ -533,6 +540,15 @@ def append_outbox(user_home: Path, trigger: str, text: str, *, now: datetime | N
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+    try:
+        if path.stat().st_size > 1024 * 1024:
+            lines = tail_lines(path, max_lines=800, max_bytes=1024 * 1024)
+            if lines:
+                tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+                tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                os.replace(tmp, path)
+    except OSError:
+        pass
     return record
 
 
@@ -631,6 +647,12 @@ def run_cycle_for_user(user_home: Path, *, api_key: str, now: datetime | None = 
         current = _load_state(user_home)
         if current.date == today:
             if window_key in current.sent_windows:
+                return None
+            # 节流复查：daemon 与手动 --once 并发跑不同 trigger 时，两边都能
+            # 过窗口检查——间隔/日上限必须在锁内以最新落盘状态再判一次
+            if current.last_sent_ts and (now.timestamp() - current.last_sent_ts) < MIN_INTERVAL:
+                return None
+            if current.count_today >= DAILY_MAX:
                 return None
             state = current
         # current.date != today（含首次发送）：沿用 pick_trigger 翻日后的干净 state

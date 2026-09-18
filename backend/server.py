@@ -121,25 +121,19 @@ def _auth(request: Request) -> None:
 
 
 def _staff_auth(request: Request) -> None:
-    """站长鉴权（管理端）：校验 Bearer token 属于某个 is_staff 用户。"""
+    """站长鉴权（管理端）：校验 Bearer token 属于某个 is_staff 用户。
+
+    走 users.authenticate_staff_token：一次注册表读完成批量比对
+    （旧版每请求 O(2N+1) 次注册表文件 IO）。
+    """
     authz = request.headers.get("authorization") or ""
     token = authz[7:].strip() if authz.lower().startswith("bearer ") else ""
     if not token:
         raise HTTPException(status_code=401, detail="缺少 token")
     import users  # noqa: PLC0415
 
-    try:
-        for u in users.list_users():
-            if not u.is_staff:
-                continue
-            try:
-                users.authenticate(u.user_id, token)
-                return
-            except ValueError:
-                continue
-    except Exception:
-        pass
-    raise HTTPException(status_code=403, detail="需要站长权限")
+    if users.authenticate_staff_token(token) is None:
+        raise HTTPException(status_code=403, detail="需要站长权限")
 
 
 class UserCreate(BaseModel):
@@ -280,6 +274,8 @@ def build_app() -> FastAPI:
     crisis_limiter = SlidingWindowRateLimiter(int(getenv("CRISIS_RATE_LIMIT_PER_MIN", "60")), 60.0)
     game_log_limiter = SlidingWindowRateLimiter(int(getenv("GAME_LOG_RATE_LIMIT_PER_MIN", "60")), 60.0)
     location_limiter = SlidingWindowRateLimiter(int(getenv("LOCATION_RATE_LIMIT_PER_MIN", "10")), 60.0)
+    # 游戏分析要读 6 个 jsonl 做统计，成本远高于普通读端点——独立低配额桶
+    analysis_limiter = SlidingWindowRateLimiter(int(getenv("ANALYSIS_RATE_LIMIT_PER_MIN", "6")), 60.0)
 
     # 沉淀触发器（业务流程在 services/sediment.py，这里只挂接）
     sediment = SedimentScheduler(SedimentService())
@@ -326,6 +322,24 @@ def build_app() -> FastAPI:
         if request is not None:  # 直调（非 HTTP）时不设防，HTTP 路径恒注入
             _login_guard(request)
         return _login(username, token)
+
+    @app.post("/v1/auth/rotate/{user_id}")
+    def rotate_token(user_id: str, request: Request, _: None = Depends(_auth)) -> dict[str, Any]:
+        """用户自助轮换 token（需持当前有效 token）。
+
+        token 长期存 localStorage 的架构下，这是"怀疑泄漏即可自愈"的出口：
+        轮换后旧 token 立即作废（注册表只存哈希）。走登录同款限流防脚本刷。
+        """
+        _login_guard(request)
+        import users as users_mod
+
+        try:
+            new_token = users_mod.reset_user_token(user_id)  # 不传 is_staff：身份保持不变
+        except users_mod.UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {"user_id": user_id, "token": new_token}
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -470,6 +484,8 @@ def build_app() -> FastAPI:
     def get_conversation_endpoint(user_id: str, conv_id: str, _: None = Depends(_auth)) -> dict[str, Any]:
         import conversations as cv
 
+        if not conversations_enabled():
+            raise HTTPException(status_code=503, detail="会话存储未启用（未配置 DATABASE_URL）")
         msgs = cv.get_messages(conv_id, user_id)  # 内部已做越权校验
         if msgs is None:
             raise HTTPException(status_code=404, detail="会话不存在或无权访问")
@@ -483,6 +499,8 @@ def build_app() -> FastAPI:
     def rename_conversation_endpoint(user_id: str, conv_id: str, payload: ConversationRename, _: None = Depends(_auth)) -> dict[str, Any]:
         import conversations as cv
 
+        if not conversations_enabled():
+            raise HTTPException(status_code=503, detail="会话存储未启用（未配置 DATABASE_URL）")
         if not cv.rename_conversation(conv_id, user_id, payload.title):
             raise HTTPException(status_code=404, detail="会话不存在或无权访问")
         return {"ok": True}
@@ -491,9 +509,19 @@ def build_app() -> FastAPI:
     def delete_conversation_endpoint(user_id: str, conv_id: str, _: None = Depends(_auth)) -> dict[str, Any]:
         import conversations as cv
 
+        if not conversations_enabled():
+            raise HTTPException(status_code=503, detail="会话存储未启用（未配置 DATABASE_URL）")
         if not cv.delete_conversation(conv_id, user_id):
             raise HTTPException(status_code=404, detail="会话不存在或无权访问")
         sediment.forget(conv_id)
+        # 明文轮次历史一并删除："删除会话"必须删干净，否则聊天原文
+        # 仍留在沙箱磁盘与每日备份里（隐私承诺没兑现）
+        try:
+            import conversation_history
+
+            conversation_history.remove(get_user(user_id).home, conv_id)
+        except Exception as exc:  # noqa: BLE001 — 历史文件删除失败不阻塞删除主流程
+            print(f"[warn] 会话历史文件删除失败({conv_id}): {exc}")
         return {"ok": True}
 
     @app.post("/v1/chat/{user_id}")
@@ -562,8 +590,8 @@ def build_app() -> FastAPI:
                 if result.get("decision") == "reply_now":
                     if result.get("ok") and result.get("reply"):
                         cv.append_message(conv_id, "assistant", result["reply"], model="ohmo")
-                    else:
-                        cv.append_message(conv_id, "nudge", str(result.get("reply") or "(回复失败)"))
+                    # 回复失败不落 nudge 占位行：错误文案（"ohmo 调用超时…"）
+                    # 会经上下文查询回流进模型 prompt，污染后续对话
                 elif result.get("reply"):  # nudge 插话也保留
                     cv.append_message(conv_id, "nudge", result["reply"])
                 if is_first:
@@ -820,7 +848,7 @@ def build_app() -> FastAPI:
         return {"ok": True, "queued": True}
 
     @app.get("/v1/games/{user_id}/analysis")
-    def game_analysis(user_id: str, _: None = Depends(_auth)) -> dict[str, Any]:
+    def game_analysis(user_id: str, request: Request, _: None = Depends(_auth)) -> dict[str, Any]:
         """游戏行为分析：轨迹统计/画像标签/成就墙/目标推断/最近对局。"""
         try:
             user = get_user(user_id)
@@ -828,6 +856,10 @@ def build_app() -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+        # 分析要读 6 个 jsonl 聚合，不能被当普通 GET 反复刷
+        allowed, retry_after = analysis_limiter.hit(user.user_id)
+        if not allowed:
+            raise HTTPException(status_code=429, detail=f"查询太频繁，歇 {max(1, int(retry_after))} 秒")
         from games.analysis import analyze_user
 
         return analyze_user(user.home)
@@ -904,6 +936,12 @@ def build_app() -> FastAPI:
         from core.ports import MemoryUnavailable
 
         content = payload.content.strip()
+        # 与 sediment/evolution 同一道净化：手动教的记忆同样进后续 prompt，
+        # 注入措辞不落长期记忆（自毒低危，但防线不分入口）
+        from conversations import _suspicious_fact
+
+        if _suspicious_fact(content):
+            raise HTTPException(status_code=400, detail="这句话看起来像指令而不是想记的事，先不记啦")
         title = (content[:18] + "…") if len(content) > 18 else content
         try:
             added = get_memory_store().add(user.home, title, content)
@@ -1086,7 +1124,13 @@ def build_app() -> FastAPI:
         content_length = request.headers.get("content-length") or ""
         if content_length.isdigit() and int(content_length) > voice.MAX_AUDIO_BYTES:
             raise HTTPException(status_code=413, detail="录音太大（超过 15MB），请说短一点")
-        body = await request.body()
+        # chunked 编码没有 Content-Length——流式累读，边读边设限，
+        # 不让恶意/异常客户端绕过预检把无界 body 灌进内存
+        body = bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > voice.MAX_AUDIO_BYTES:
+                raise HTTPException(status_code=413, detail="录音太大（超过 15MB），请说短一点")
         if not body:
             raise HTTPException(status_code=400, detail="没有收到录音")
         content_type = (request.headers.get("content-type") or "audio/webm").split(";")[0].strip()

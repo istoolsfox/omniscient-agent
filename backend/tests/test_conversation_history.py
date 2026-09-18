@@ -88,6 +88,30 @@ class ConversationHistoryTestCase(unittest.TestCase):
         ch.clear_active()
         self.assertEqual(ch.active(), (None, None))
 
+    def test_remove_deletes_plaintext_file(self) -> None:
+        """隐私回归：删除会话必须连明文历史文件一起删。"""
+        import conversation_history as ch
+
+        home = self.root / "u5"
+        ch.append(home, "conv-del", "user", "掏心窝的话")
+        self.assertTrue((home / "conversations" / "conv-del.jsonl").exists())
+        ch.remove(home, "conv-del")
+        self.assertFalse((home / "conversations" / "conv-del.jsonl").exists())
+        ch.remove(home, "conv-del")  # 幂等
+        ch.remove(home, None)  # 裸调用不炸
+
+    def test_rotate_keeps_tail_and_bounded_size(self) -> None:
+        """轮转回归：超过阈值后文件被原子截断，尾部消息仍可读。"""
+        import conversation_history as ch
+
+        home = self.root / "u6"
+        for i in range(60):
+            ch.append(home, "conv-big", "user", f"消息{i}_" + "x" * 100)
+        msgs = ch.load(home, "conv-big", max_messages=10)
+        self.assertEqual(len(msgs), 10)
+        # 尾部内容正确（不是头部）
+        self.assertIn("消息59", msgs[-1]["text"])
+
 
 class _HistoryPeekGateway:
     """记录调用瞬间线程局部活跃会话的假网关。"""

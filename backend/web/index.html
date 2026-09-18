@@ -840,6 +840,9 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
       <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4.4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5 5l1.6 1.6M17.4 17.4 19 19M19 5l-1.6 1.6M6.6 17.4 5 19"/></svg>
       <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13.6A8.2 8.2 0 0 1 10.4 4a8.2 8.2 0 1 0 9.6 9.6Z"/></svg>
     </button>
+    <button class="icon-btn" id="rotateBtn" aria-label="重置令牌" title="重置令牌（旧令牌立即作废）">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4a7.5 7.5 0 1 0 4.6 12.2"/><path d="M19.5 3v5h-5"/><circle cx="9" cy="12" r="2.2"/><path d="M11.2 12H21"/></svg>
+    </button>
     <button class="icon-btn" id="quitBtn" aria-label="退出登录" title="退出登录">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="M9 8l-4 4 4 4M5 12h11"/></svg>
     </button>
@@ -1017,7 +1020,7 @@ async function convOpen(id) {
     lastTs = 0;
     for (const m of d.messages || []) {
       const t = m.createdAt ? new Date(m.createdAt).getTime() : null;
-      addMsg(m.role === "user" ? "me" : m.role === "nudge" ? "ai" : "ai", m.content, t);
+      addMsg(m.role === "user" ? "me" : "ai", m.content, t);
     }
     scrollDown(true);
     convRefresh();
@@ -1113,6 +1116,26 @@ $("#themeBtn").addEventListener("click", () => {
 $("#quitBtn").addEventListener("click", () => {
   clearAuth();
   location.reload();
+});
+
+/* 自助重置令牌：怀疑 token 泄漏（共用电脑/换设备）时一键作废旧令牌。
+   其他已登录设备会立即 401，需用新令牌重新登录。 */
+$("#rotateBtn").addEventListener("click", async () => {
+  const a = getAuth();
+  if (!a || !a.username) return;
+  if (!confirm("重置令牌后当前登录保留，其他设备的旧令牌会立即失效。确定重置？")) return;
+  try {
+    const r = await fetch(`/v1/auth/rotate/${encodeURIComponent(a.username)}`, {
+      method: "POST", headers: apiHeaders()
+    });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "重置失败");
+    const d = await r.json();
+    setAuth({ ...a, token: d.token });
+    showErr(""); // 顺手清掉历史错误条
+    alert("令牌已重置并更新到本机。如需在其他设备登录，请用新令牌。");
+  } catch (e) {
+    showErr(`令牌重置失败：${e.message}`);
+  }
 });
 
 /* ---------- 滚动 ---------- */
@@ -1250,7 +1273,7 @@ async function send(raw) {
     }
     if (CONV_ID) { setTimeout(convRefresh, 60); }
     if (res.crisis && res.crisis.level === "high") showCrisisCard(res.crisis.resources);
-    if (res.decision === "listening") { hideTyping(); setListening(res.pending || 1); }
+    if (res.decision === "listening") { hideTyping(); setListening(res.pending || 0); }
     else if (res.decision === "nudge") {
       hideTyping();
       if (res.reply) addMsg("ai", res.reply, Date.now());
@@ -1269,6 +1292,11 @@ async function send(raw) {
         hideTyping();
         addMsg("ai", chunks[i], Date.now());
       }
+    } else if (res.decision) {
+      // 未知 decision（如后端新增的 empty 等类型）：按中性状态处理，不误报"没连上"
+      hideTyping();
+      setListening(0);
+      if (res.reply) addMsg("ai", res.reply, Date.now());
     } else {
       hideTyping();
       setListening(0);
@@ -1336,7 +1364,11 @@ async function pollProactive() {
     }
   } catch { /* 静默重试 */ }
 }
-setInterval(pollProactive, PROACTIVE_MS);
+// 页面隐藏时暂停轮询（省电省服务端），回到前台立即拉一次补上
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) pollProactive();
+});
+setInterval(() => { if (!document.hidden) pollProactive(); }, PROACTIVE_MS);
 
 /* ?debug=1 时输出首条 AI 气泡几何（排查布局用） */
 if (location.search.includes("debug")) window.addEventListener("load", () => setTimeout(() => {
@@ -2547,7 +2579,7 @@ function showCrisisCard(resources) {
 }
 
 /* ---------- 语音：麦克风输入 + 气泡朗读（后端探测可用性，未配置即隐藏） ---------- */
-let recorder = null, recChunks = [], curAudio = null, curSpeakBtn = null;
+let recorder = null, recChunks = [], recBytes = 0, curAudio = null, curSpeakBtn = null;
 
 function loadVoiceConfig() {
   if (!USER) return;
@@ -2578,7 +2610,7 @@ async function speak(btn) {
       headers: { ...apiHeaders(), "Content-Type": "application/json" },
       body: JSON.stringify({ text: btn.dataset.text || "" })
     });
-    if (r.status === 401) { clearAuth(); showLogin(); return; }
+    if (r.status === 401) { stopSpeak(); clearAuth(); showLogin(); return; }
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "合成失败");
     const blob = await r.blob();
     curAudio = new Audio(URL.createObjectURL(blob));
@@ -2597,9 +2629,17 @@ function toggleRecord() {
   }
   navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
     recChunks = [];
+    recBytes = 0;
     const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm" : "";
     recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
-    recorder.ondataavailable = (e) => { if (e.data && e.data.size) recChunks.push(e.data); };
+    recorder.ondataavailable = (e) => {
+      if (e.data && e.data.size) { recChunks.push(e.data); recBytes += e.data.size; }
+      // 客户端预截断：超过 12MB 主动停——服务端上限 15MB，别等整段传完才收 413
+      if (recBytes > 12 * 1024 * 1024 && recorder.state === "recording") {
+        showErr("录音太长了，取前面这段先发");
+        recorder.stop();
+      }
+    };
     recorder.onstop = () => {
       stream.getTracks().forEach((t) => t.stop());
       $("#micBtn").classList.remove("rec");
@@ -2608,7 +2648,7 @@ function toggleRecord() {
       if (blob.size < 2000) { showErr("好像没录到声音，再试一次？"); return; }
       transcribeBlob(blob);
     };
-    recorder.start();
+    recorder.start(1000); // timeslice：每秒吐一块，才能边录边算大小
     $("#micBtn").classList.add("rec");
     setStatus("listen", "在听你说…说完再点一下麦克风");
   }).catch(() => showErr("没有获得麦克风授权"));

@@ -53,14 +53,24 @@ def sandbox_env(env: dict[str, str]) -> Iterator[None]:
 
     这是旧版 `os.environ.update(...)` 泄漏问题的根治点：全局环境的任何修改
     都被限制在 with 块内，块外世界零感知。
+
+    还原用差量交换而非 clear()+全量回填：clear 到回填之间存在空窗，
+    并发线程（sediment/mood/usage 的 getenv）会瞬间读到空环境
+    （如 DATABASE_URL 暂失 → 误判"未配置"走降级）。差量交换的每一步
+    都是合法环境，代价是精确 set/del 两次遍历。
     """
     saved = dict(os.environ)
     os.environ.update(env)
     try:
         yield
     finally:
-        os.environ.clear()
-        os.environ.update(saved)
+        current = dict(os.environ)
+        for key in current:
+            if key not in saved:
+                del os.environ[key]
+        for key, value in saved.items():
+            if os.environ.get(key) != value:
+                os.environ[key] = value
 
 
 def _inject_openharness_paths() -> None:
