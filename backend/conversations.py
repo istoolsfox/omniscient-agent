@@ -157,21 +157,30 @@ def purge_user_data(user_id: str) -> bool:
     用量全部残留——同 user_id 重建后新用户直接看到前任全部记录。
     返回是否执行了清理（无 DATABASE_URL 时 False，调用方无需关心）。
     messages 随 conversations 级联删除；sediment_state 是孤儿水位线，按
-    会话归属联动清理。任何失败向上抛（删除宁可失败，不可谎报成功）。
+    会话归属联动清理。user_events/mood_logs/sediment_state 均为懒建表，
+    逐表 to_regclass 探测后只删存在的——缺表不算错。任何失败向上抛
+    （删除宁可失败，不可谎报成功）。
     """
     if not (os.environ.get("DATABASE_URL") or "").strip():
         return False
+    tables = ("conversations", "sediment_state", "user_events",
+              "mood_logs", "location_events", "llm_usage")
     with pool().connection() as conn:
-        conn.execute(
-            """DELETE FROM sediment_state WHERE conversation_id IN (
-                   SELECT id FROM conversations WHERE user_id = %s)""",
-            (user_id,),
-        )
-        conn.execute("DELETE FROM conversations WHERE user_id = %s", (user_id,))
-        conn.execute("DELETE FROM user_events WHERE user_id = %s", (user_id,))
-        conn.execute("DELETE FROM mood_logs WHERE user_id = %s", (user_id,))
-        conn.execute("DELETE FROM location_events WHERE user_id = %s", (user_id,))
-        conn.execute("DELETE FROM llm_usage WHERE user_id = %s", (user_id,))
+        rows = conn.execute(
+            "SELECT to_regclass(t) AS reg FROM unnest(%s::text[]) AS t", (list(tables),)
+        ).fetchall()
+        existing = {str(r["reg"]).split(".")[-1] for r in rows if r["reg"]}
+        if "conversations" in existing:
+            if "sediment_state" in existing:
+                conn.execute(
+                    """DELETE FROM sediment_state WHERE conversation_id IN (
+                           SELECT id FROM conversations WHERE user_id = %s)""",
+                    (user_id,),
+                )
+            conn.execute("DELETE FROM conversations WHERE user_id = %s", (user_id,))
+        for table in ("user_events", "mood_logs", "location_events", "llm_usage"):
+            if table in existing:
+                conn.execute(f"DELETE FROM {table} WHERE user_id = %s", (user_id,))
     return True
 
 

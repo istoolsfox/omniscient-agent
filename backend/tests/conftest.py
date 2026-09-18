@@ -46,6 +46,10 @@ def _restore_globals():
     saved_root = users.OMNISCIENT_ROOT
     saved_reg = users.REGISTRY_PATH
     saved_env = {k: os.environ.get(k) for k in _TRACKED_ENV}
+    # 测试默认与数据库隔离：config 会自动加载 backend/.env——在有 .env 的
+    # 机器（服务器）上跑测试若不剥离，delete_user 等新逻辑会真的连上生产库。
+    # PG 测试（test_conversations 等）在 setUpClass 里显式设置自己的 DSN。
+    os.environ.pop("DATABASE_URL", None)
     yield
     users.OMNISCIENT_ROOT = saved_root
     users.REGISTRY_PATH = saved_reg
