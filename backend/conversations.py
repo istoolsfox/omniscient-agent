@@ -164,7 +164,7 @@ def purge_user_data(user_id: str) -> bool:
     if not (os.environ.get("DATABASE_URL") or "").strip():
         return False
     tables = ("conversations", "sediment_state", "user_events",
-              "mood_logs", "location_events", "llm_usage")
+              "mood_logs", "location_events", "llm_usage", "music_logs")
     with pool().connection() as conn:
         rows = conn.execute(
             "SELECT to_regclass(t) AS reg FROM unnest(%s::text[]) AS t", (list(tables),)
@@ -178,7 +178,7 @@ def purge_user_data(user_id: str) -> bool:
                     (user_id,),
                 )
             conn.execute("DELETE FROM conversations WHERE user_id = %s", (user_id,))
-        for table in ("user_events", "mood_logs", "location_events", "llm_usage"):
+        for table in ("user_events", "mood_logs", "location_events", "llm_usage", "music_logs"):
             if table in existing:
                 conn.execute(f"DELETE FROM {table} WHERE user_id = %s", (user_id,))
     return True
@@ -220,16 +220,22 @@ def append_message(conv_id: str, role: str, content: str, model: str | None = No
 
 
 def get_messages(conv_id: str, user_id: str, limit: int = 500) -> list[dict[str, Any]] | None:
-    """返回会话全部消息（正序）。会话不存在/越权 → None。"""
+    """返回会话**最近** limit 条消息（正序）。会话不存在/越权 → None。
+
+    回归：旧版 ORDER BY id LIMIT 直接取最旧 N 条——会话超过 limit 条后，
+    历史端点越聊越"看不到最近的消息"。先 DESC 取尾部再反转。
+    """
     if get_conversation(conv_id, user_id) is None:
         return None
     limit = max(1, min(limit, 2000))
     with pool().connection() as conn:
         rows = conn.execute(
             """SELECT id, role, content, model, created_at
-                 FROM messages WHERE conversation_id = %s ORDER BY id LIMIT %s""",
+                 FROM messages WHERE conversation_id = %s
+                 ORDER BY id DESC LIMIT %s""",
             (conv_id, limit),
         ).fetchall()
+    rows.reverse()
     return [
         {
             "id": str(r["id"]),
@@ -242,20 +248,6 @@ def get_messages(conv_id: str, user_id: str, limit: int = 500) -> list[dict[str,
     ]
 
 
-def recent_messages_for_context(conv_id: str, n: int | None = None) -> list[dict[str, str]]:
-    """取最近 n 条（默认环境变量 CONTEXT_RECENT_MESSAGES），恢复正序，供模型上下文。"""
-    n = n or int(os.environ.get("CONTEXT_RECENT_MESSAGES", "12"))
-    with pool().connection() as conn:
-        rows = conn.execute(
-            """SELECT role, content FROM (
-                     SELECT id, role, content FROM messages
-                      WHERE conversation_id = %s ORDER BY id DESC LIMIT %s
-               ) recent ORDER BY recent.id ASC""",
-            (conv_id, n),
-        ).fetchall()
-    return [{"role": r["role"], "content": r["content"]} for r in rows]
-
-
 # ---------------- 总结沉淀 ----------------
 
 def user_message_count(conv_id: str) -> int:
@@ -265,16 +257,6 @@ def user_message_count(conv_id: str) -> int:
             (conv_id,),
         ).fetchone()
     return int(row["n"])
-
-
-def messages_since(conv_id: str, after_msg_id: int, limit: int = 50) -> list[dict[str, str]]:
-    with pool().connection() as conn:
-        rows = conn.execute(
-            """SELECT role, content FROM messages
-                WHERE conversation_id=%s AND id > %s ORDER BY id ASC LIMIT %s""",
-            (conv_id, after_msg_id, limit),
-        ).fetchall()
-    return [{"role": r["role"], "content": r["content"]} for r in rows]
 
 
 def update_summary(conv_id: str, summary: str) -> None:
@@ -357,7 +339,12 @@ def remember_facts(user_id: str, facts: list[str]) -> list[str]:
             # MemoryUnavailable 等：降级 PG，事实不丢
             print(f"[sediment] 记忆写入不可用，降级 PG pending_facts: {exc}")
 
-    # 降级：PG pending_facts 表（无用户沙箱 / 无 ohmo 记忆组件时的兜底）
+    # 降级：PG pending_facts 表（无用户沙箱 / 无 ohmo 记忆组件时的兜底）。
+    # 只写**尚未成功写入记忆层**的差集——循环中途 MemoryUnavailable 跳到这里时，
+    # 已 store.add 成功的事实再整体重写 pending 会造成双份记忆
+    remaining = [f for f in facts if f not in set(added)]
+    if not remaining:
+        return added
     with pool().connection() as conn:
         conn.execute(
             """CREATE TABLE IF NOT EXISTS pending_facts (
@@ -368,7 +355,7 @@ def remember_facts(user_id: str, facts: list[str]) -> list[str]:
                    UNIQUE (user_id, content)
                )"""
         )
-        for fact in facts:
+        for fact in remaining:
             cur = conn.execute(
                 "INSERT INTO pending_facts (user_id, content) VALUES (%s,%s) ON CONFLICT DO NOTHING",
                 (user_id, fact[:500]),
@@ -378,9 +365,19 @@ def remember_facts(user_id: str, facts: list[str]) -> list[str]:
     return added
 
 
+def _env_int(name: str, default: int) -> int:
+    """环境变量安全取整：配坏（空格/字母）回退默认值，主链路绝不 ValueError。"""
+    raw = os.environ.get(name, "").strip()
+    try:
+        return int(raw) if raw else default
+    except ValueError:
+        print(f"[warn] 环境变量 {name}={raw!r} 不是整数，使用默认 {default}")
+        return default
+
+
 def should_sediment(conv_id: str, every_n_user_msgs: int | None = None) -> bool:
     """边界条件：每 N 条用户消息整点触发。N 来自环境变量 SEDIMENT_EVERY_USER_MSGS。"""
-    n = every_n_user_msgs or int(os.environ.get("SEDIMENT_EVERY_USER_MSGS", "4"))
+    n = every_n_user_msgs or _env_int("SEDIMENT_EVERY_USER_MSGS", 4)
     n = max(1, n)
     count = user_message_count(conv_id)  # 只查一次（旧版同表达式查了两遍库）
     return count > 0 and count % n == 0
@@ -443,37 +440,41 @@ def search_conversations(user_id: str, query: str, limit: int = 20) -> list[dict
                 (user_id, like, limit),
             ).fetchall()
 
-    # 再取每个命中会话里最早命中的一句话作为严格上下文片段
+    # 再取每个命中会话里最早命中的一句话作为严格上下文片段。
+    # 批量两条 SQL（user 角色优先，无则任意角色）——旧版每命中会话最多再发
+    # 2 条查询，limit=50 时最多 100 次往返（典型 N+1）
+    conv_ids = [r["id"] for r in rows]
+    ctx_map: dict[str, str] = {}
+    if conv_ids:
+        like_q = f"%{_escape_like(query)}%"
+        ctx_queries = (
+            """SELECT DISTINCT ON (conversation_id) conversation_id, content
+                 FROM messages
+                WHERE conversation_id = ANY(%s) AND role='user' AND content ILIKE %s
+                ORDER BY conversation_id, id ASC""",
+            """SELECT DISTINCT ON (conversation_id) conversation_id, content
+                 FROM messages
+                WHERE conversation_id = ANY(%s) AND content ILIKE %s
+                ORDER BY conversation_id, id ASC""",
+        )
+        with pool().connection() as conn:
+            for q in ctx_queries:
+                missing = [c for c in conv_ids if str(c) not in ctx_map]
+                if not missing:
+                    break
+                for cr in conn.execute(q, (missing, like_q)).fetchall():
+                    ctx_map[str(cr["conversation_id"])] = cr["content"]
+
     result: list[dict[str, Any]] = []
     for r in rows:
         conv_id = r["id"]
-        ctx = _first_match_snippet(conv_id, user_id, query)
+        ctx = ctx_map.get(str(conv_id))
         result.append({
             "id": conv_id,
             "title": r["title"],
             "hits": int(r["hits"]),
             "similarity": round(float(r["best_sim"] or 0.0), 2),
             "updatedAt": _utc(r["updated_at"]),
-            "snippet": ctx or (r.get("snippet") or "").strip()[:120],
+            "snippet": (ctx or (r.get("snippet") or "")).replace("\n", " ").strip()[:120] or None,
         })
     return result
-
-
-def _first_match_snippet(conv_id: str, user_id: str, query: str) -> str | None:
-    """取该会话中第一条命中关键词的消息作为上下文片段（截前 120 字）。"""
-    like = f"%{_escape_like(query)}%"
-    with pool().connection() as conn:
-        row = conn.execute(
-            """SELECT content FROM messages
-                WHERE conversation_id=%s AND role='user' AND content ILIKE %s
-                ORDER BY id ASC LIMIT 1""",
-            (conv_id, like),
-        ).fetchone()
-    if row is None:
-        with pool().connection() as conn:
-            row = conn.execute(
-                """SELECT content FROM messages
-                    WHERE conversation_id=%s AND content ILIKE %s ORDER BY id ASC LIMIT 1""",
-                (conv_id, like),
-            ).fetchone()
-    return (row["content"].replace("\n", " ").strip()[:120]) if row else None

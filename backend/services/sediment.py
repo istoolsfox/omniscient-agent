@@ -33,13 +33,25 @@ _MAX_FACTS = 3
 _MAX_EVENTS = 3
 _MAX_WINDOW_ROWS = 24
 
+
+def _env_int(name: str, default: int) -> int:
+    """环境变量安全取整：配坏回退默认（沉淀线程是后台增强项，不该被
+    CONTEXT_RECENT_MESSAGES=x 这类手误直接 ValueError 打死）。"""
+    raw = getenv(name).strip()
+    try:
+        return int(raw) if raw else default
+    except ValueError:
+        print(f"[warn] 环境变量 {name}={raw!r} 不是整数，使用默认 {default}")
+        return default
+
 SUMMARY_SYSTEM_PROMPT = (
     "你是会话摘要助手。把对话压缩为不超过200字的中文摘要，"
     "保留关键事实、结论和未尽事项。直接输出摘要正文，不要任何前缀。"
 )
 EXTRACT_SYSTEM_PROMPT = (
     "从对话中提取两类信息：\n"
-    "1. 关于用户的稳定事实（喜好/职业/项目/习惯/关系等）；\n"
+    "1. 关于用户的稳定事实（喜好/职业/项目/习惯/关系等；"
+    "用户提到喜欢的歌、歌手、音乐风格时也提取，表述如\"用户喜欢听XX的歌\"）；\n"
     "2. 用户提到的未来的具体事件（面试/搬家/考试/出行/复查/生日/约会等，必须推断出日期）；\n"
     '只输出 JSON 对象：{"facts": ["..."], "events": [{"text": "面试", "date": "YYYY-MM-DD"}]}。\n'
     '事件日期以对话里给的"今天"为基准解析相对表达（明天/下周三/月底）；'
@@ -240,7 +252,7 @@ class SedimentService:
         (上次摘要位置, 当前半段末尾] 的新增段（单次上限 200 条，积压由
         后续沉淀逐次追平），与已有摘要合并。
         """
-        recent_n = int(getenv("CONTEXT_RECENT_MESSAGES", "12"))
+        recent_n = _env_int("CONTEXT_RECENT_MESSAGES", 12)
         summary_mark = self._get_summary_mark(conv_id)
         with cv.pool().connection() as conn:
             rows = conn.execute(
@@ -365,7 +377,11 @@ class SedimentScheduler:
             except Exception as exc:
                 print(f"[warn] 沉淀任务失败(conv={conv_id}): {exc}")
 
-        threading.Thread(target=_job, daemon=True, name=f"sediment-{conv_id[:8]}").start()
+        # 有上限派发：沉淀是计数水位线驱动的最佳努力任务，并发满时本轮
+        # 丢弃、下一个计数触发点补上——绝不排队阻塞聊天线程
+        from core.bgtasks import spawn as spawn_bg
+
+        spawn_bg(_job, name=f"sediment-{conv_id[:8]}")
 
 
 _default_service = SedimentService()

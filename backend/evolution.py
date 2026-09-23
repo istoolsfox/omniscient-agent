@@ -21,6 +21,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -29,12 +30,27 @@ _BACKEND_DIR = str(Path(__file__).resolve().parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
-from config import getenv, ohmo_bin, ohmo_python, require_env  # noqa: E402
-from users import User, env_swap_lock, list_users, user_env, user_lock  # noqa: E402
+from config import getenv, ohmo_python, require_env  # noqa: E402
+from users import WATERMARK_FILE, User, env_swap_lock, list_users, user_env, user_lock  # noqa: E402
 
-WATERMARK_FILE = "sessions/.watermark"
 PENDING_FILE = "sessions/.pending_messages.json"
+CLAIM_FILE = "sessions/.evolution-running"
 MAX_MESSAGES_PER_CYCLE = 20
+# 提炼子进程超时 300s 的 2 倍冗余：claim 比这更旧视为持有者已死（崩溃/被杀）
+CLAIM_STALE_SECS = 600.0
+
+
+def _claim_token() -> str:
+    """claim 内容 = "pid:时间戳"：过期接管后，原持有者完成时能识别出
+    claim 已不属于自己（只写时间戳会误删新持有者的 claim，互斥被打破）。"""
+    return f"{os.getpid()}:{time.time()}"
+
+
+def _claim_is_ours(claim_path: Path) -> bool:
+    try:
+        return claim_path.read_text(encoding="utf-8").strip().startswith(f"{os.getpid()}:")
+    except OSError:
+        return False
 
 
 def _watermark(user: User) -> int:
@@ -49,14 +65,14 @@ def _watermark(user: User) -> int:
 
 def _set_watermark(user: User, value: int) -> None:
     path = user.home / WATERMARK_FILE
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(str(value), encoding="utf-8")
     os.replace(tmp, path)  # 原子替换：半截的水位线会被读成 0 → 整段重提炼
 
 
 def _atomic_write_json(path: Path, payload: list[str]) -> None:
-    """并发写同一文件时唯一的自保手段：唯一临时名 + 原子替换。"""
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    """并发写同一文件时唯一的自保手段：唯一临时名（pid+线程 id）+ 原子替换。"""
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, path)
 
@@ -109,37 +125,81 @@ def run_evolution_cycle(user: User) -> dict[str, Any]:
     旧版按解析成功的条数索引，一行截断/坏日志就会让所有后续索引前移，
     水位线错位后静默永久跳过待提炼消息（或重复提炼）。物理行号与文件
     内容一一对应，坏行只影响该行本身的消息提取，不影响对齐。
+
+    批次语义 = FIFO：每周期只提炼**最旧**的 MAX_MESSAGES_PER_CYCLE 条，
+    水位线推进到最后一条已处理消息的物理行——更早的积压留给下个周期。
+    （旧版取最新 20 条却把水位线推到快照末尾：两次进化间积压超过 20 条时，
+    更早的消息被静默永久跳过。）
+
+    跨进程互斥：claim 文件（sessions/.evolution-running）挡住守护进程与
+    /v1/evolution 端点的并发提炼——同批消息双份提炼会重复写记忆并互写
+    pending 文件；60s 端点冷却只在单进程内有效。
     """
     path = user.home / "sessions" / "chat.jsonl"
+    claim_path = user.home / CLAIM_FILE
+    target_watermark = 0
+    messages: list[str] = []
+    proceed = False
     with user_lock(user):
-        raw_lines = _read_physical_lines(path)
-        watermark = _watermark(user)
-        new_lines = raw_lines[watermark:]
-        if not new_lines:
-            return {"user": user.user_id, "status": "no_new_sessions", "count": 0, "reason": ""}
-        messages: list[str] = []
-        for raw in new_lines:
-            try:
-                row = json.loads(raw)
-            except json.JSONDecodeError:
-                continue  # 坏行：跳过其内容，但物理行号已被计数，对齐不受影响
-            if row.get("role") == "user" and row.get("content"):
-                messages.append(row["content"])
-        messages = messages[-MAX_MESSAGES_PER_CYCLE:]
-        # 水位线只推进到本次快照末尾：提炼期间（子进程最长 300 秒）新追加的消息
-        # 留给下一轮，绝不能被误标为"已处理"（否则永久丢失）
-        target_watermark = len(raw_lines)
-        if not messages:
-            _set_watermark(user, target_watermark)
-            return {"user": user.user_id, "status": "skipped_no_user_msgs", "count": 0, "reason": ""}
+        # claim 新鲜 = 另一个进程正在提炼，直接放弃本次
+        try:
+            started = float(claim_path.read_text(encoding="utf-8").strip().rsplit(":", 1)[-1])
+        except (OSError, ValueError):
+            started = 0.0
+        if started and (time.time() - started) < CLAIM_STALE_SECS:
+            return {"user": user.user_id, "status": "busy", "count": 0, "reason": "另一进程正在提炼"}
+        claim_path.parent.mkdir(parents=True, exist_ok=True)
+        claim_path.write_text(_claim_token(), encoding="utf-8")
+        try:
+            raw_lines = _read_physical_lines(path)
+            watermark = _watermark(user)
+            new_lines = raw_lines[watermark:]
+            if not new_lines:
+                return {"user": user.user_id, "status": "no_new_sessions", "count": 0, "reason": ""}
+            indexed: list[tuple[int, str]] = []  # (物理行号, 消息内容)
+            for offset, raw in enumerate(new_lines):
+                try:
+                    row = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue  # 坏行：跳过其内容，但物理行号已被计数，对齐不受影响
+                if row.get("role") == "user" and row.get("content"):
+                    indexed.append((watermark + offset, str(row["content"])))
+            if not indexed:
+                # 本批全是坏行/非用户消息：整段安全跳过，推进到快照末尾
+                _set_watermark(user, len(raw_lines))
+                return {"user": user.user_id, "status": "skipped_no_user_msgs", "count": 0, "reason": ""}
+            batch = indexed[:MAX_MESSAGES_PER_CYCLE]
+            messages = [m for _, m in batch]
+            # 只推进到最后一条已处理消息所在行（+1）；其后的消息留给下个周期。
+            # 提炼期间（子进程最长 300 秒）新追加的消息同样不会被误标为"已处理"。
+            target_watermark = batch[-1][0] + 1
+            proceed = True
+        finally:
+            if not proceed:  # 早期返回也要释放 claim，否则后续 600s 全被误判 busy
+                try:
+                    claim_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
-    result = extract_memories(user, messages)
-    with user_lock(user):
-        if not result.get("ok", False):
-            # 提炼失败不推进水位线，下个周期重试
-            return {"user": user.user_id, "status": "failed", **result}
-        _set_watermark(user, max(_watermark(user), target_watermark))
-    return {"user": user.user_id, "status": "ok", **result}
+    try:
+        result = extract_memories(user, messages)
+        with user_lock(user):
+            if not result.get("ok", False):
+                # 提炼失败不推进水位线，下个周期重试
+                return {"user": user.user_id, "status": "failed", **result}
+            # 钳到当前文件长度：提炼期间（锁已释放）若 chat.jsonl 被轮转（行号
+            # 整体平移），max() 会把水位线顶到新文件之外 → 前段行被误判已处理
+            current_len = len(_read_physical_lines(path))
+            _set_watermark(user, min(current_len, max(_watermark(user), target_watermark)))
+        return {"user": user.user_id, "status": "ok", **result}
+    finally:
+        # 只释放自己的 claim：过期被接管后，claim 属于新持有者，误删会破互斥
+        try:
+            with user_lock(user):
+                if _claim_is_ours(claim_path):
+                    claim_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _read_physical_lines(path: Path) -> list[str]:
@@ -199,10 +259,13 @@ def _worker_extract(user_id: str, messages_file: str) -> int:
         from openharness.api.openai_client import OpenAICompatibleClient
         from openharness.engine.messages import ConversationMessage
         from openharness.services.memory_extract import extract_memories_from_turn
-        # ohmo 工作区记忆工具（memory_dir = <workspace>/.ohmo/memory）
-        _openharness_root = str(Path(ohmo_bin()).resolve().parent.parent.parent)
-        if _openharness_root not in sys.path:
-            sys.path.insert(0, _openharness_root)
+        # ohmo 工作区记忆工具（memory_dir = <workspace>/.ohmo/memory）。
+        # 根探测走 config.openharness_root 统一实现（旧版固定三级 parent，
+        # venv 布局一变就指错位置）
+        from config import openharness_root as _oh_root
+
+        if (_root := _oh_root()) is not None and str(_root) not in sys.path:
+            sys.path.insert(0, str(_root))
         from ohmo.memory import add_memory_entry
     except Exception as exc:
         print(json.dumps({"ok": False, "count": 0, "skipped": False, "reason": f"OpenHarness 不可用: {exc}"}))

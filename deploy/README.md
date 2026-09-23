@@ -58,6 +58,13 @@ ssh toolsfox-ohmo 'sudo journalctl -u ohmo-agent -f'
 
 ## 关键铁律
 1. **运行时源码靠仓库 + `deploy/sync.sh` 对齐，别手动 scp 单文件**（容易漏改 systemd / venv）。
+1b. **限流 env（缺省值够用，收紧才需要配）**：登录双桶
+   `LOGIN_RATE_LIMIT_PER_MIN`（按 IP，10）+ `LOGIN_USER_RATE_LIMIT_PER_MIN`（按账号，10，
+   伪造 X-Real-IP 也绕不掉的第二道）；聊天 `CHAT_RATE_LIMIT_PER_MIN`（30）；
+   危机 `CRISIS_RATE_LIMIT_PER_MIN`（60）；游戏日志 `GAME_LOG_RATE_LIMIT_PER_MIN`（60）；
+   位置 `LOCATION_RATE_LIMIT_PER_MIN`（10）；游戏分析 `ANALYSIS_RATE_LIMIT_PER_MIN`（6）；
+   识人 `SHIREN_RATE_LIMIT_PER_MIN`（3——单次分析 token 成本高，独立严桶）。
+   全部写在服务器 `backend/.env`，改后 restart 生效。
 2. **`.env` 与 `OpenHarness/` 不进 git**——服务器本地已有，改动 `backend/.env` 后 `systemctl restart ohmo-agent` 即可；别把本地 `.env` 覆盖到服务器（本地含开发 DB URL）。
  3. **OpenHarness 必须在仓库外 `~/OpenHarness`**，`systemd` 必须用 `~/OpenHarness/.venv/bin/python` 启动（`server.py` 里 `_run_ohmo_inproc` 需要它，否则回退 subprocess 变慢）。
  4. **OpenHarness 源码补丁（安全加固，必用）**：`build_runtime` 增加 `enable_tools` 参数（纯聊天关闭工具面，防注入驱动工具）。补丁存于仓库 `deploy/patches/openharness-disable-tools.patch`。服务器/新环境需应用（editable 安装，改源码即生效）：

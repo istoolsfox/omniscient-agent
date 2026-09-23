@@ -91,22 +91,15 @@ def _inject_openharness_paths() -> None:
 
             _root = None
         except ImportError:
-            _root = _discover_oh_root()
+            from config import openharness_root
+
+            _root = openharness_root()
     if _root and str(_root) not in sys.path:
         sys.path.insert(0, str(_root))
 
 
-def _discover_oh_root() -> Path | None:
-    """从 ohmo 可执行文件位置反推 OpenHarness 根（venv 布局：.venv/bin/ohmo）。"""
-    bin_path = Path(ohmo_bin())
-    try:
-        bin_path = bin_path.resolve()
-    except OSError:
-        return None
-    for parent in bin_path.parents:
-        if (parent / "ohmo").is_dir() and ((parent / "src").is_dir() or (parent / "pyproject.toml").is_file()):
-            return parent
-    return None
+# OpenHarness 根探测统一走 config.openharness_root（全仓库单实现，
+# 旧版三处各自从 ohmo_bin 反推、口径漂移）
 
 
 # 防注入护栏：ohmo 底层是编码助手 prompt（含 Bash/文件读写工具），用户消息可能

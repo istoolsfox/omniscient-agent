@@ -8,9 +8,9 @@ ohmo 的调用与记忆写入全部走 users 沙箱 + 文件锁，不同用户�
   子进程 CLI 生成的——具体实现经 adapters.factory 注入（构造参数 gateway）；
 - 测试/未来替换引擎时传入自定义网关即可，本模块零改动。
 
-成本护栏：
-- 构造时可注入 SlidingWindowRateLimiter（chat 限流）；超限抛 RateLimitedError，
-  由 HTTP 层映射为 429。限流策略归本服务（业务规则），状态码归端点（表现层）。
+成本护栏：限流统一在 HTTP 端点层（server.py 的 SlidingWindowRateLimiter 桶，
+含危机专用高配额）；服务层不再保留第二套限流——旧版 service 内的 limiter
+在生产组装中从未注入，属永不可达的死分支。
 """
 
 from __future__ import annotations
@@ -23,27 +23,19 @@ from typing import TYPE_CHECKING, Any
 
 import conversation_history
 import mood as mood_mod
+import music as music_mod
 import usage as usage_mod
 from chat.decider import ReplyDecider
 from chat.ohmo_chat import MAX_PENDING, NUDGE_MIN_INTERVAL, RECENT_CAP
 from config import require_env
 from core import crisis
 from core.ports import KnowledgeRetriever, OhmoGateway
-from core.ratelimit import SlidingWindowRateLimiter
 from humanize import chunk_delays_ms, maybe_typo, split_reply, think_delay_ms
 from services import knowledge_context
 from users import User, append_session_log
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-
-
-class RateLimitedError(RuntimeError):
-    """聊天触发限流；retry_after 为建议等待秒数。"""
-
-    def __init__(self, retry_after: float) -> None:
-        super().__init__(f"发送太频繁，请 {max(1, int(retry_after))} 秒后再试")
-        self.retry_after = retry_after
 
 
 # 真实生成耗时达到该阈值后，拟人"思考停顿"压缩到 THINK_CAP_AFTER_WAIT_MS——
@@ -76,7 +68,6 @@ class MultiUserChatService:
         *,
         gateway: OhmoGateway | None = None,
         decider: ReplyDecider | None = None,
-        rate_limiter: SlidingWindowRateLimiter | None = None,
         knowledge_retriever: KnowledgeRetriever | None = None,
         knowledge_enabled: bool = True,
     ) -> None:
@@ -93,7 +84,6 @@ class MultiUserChatService:
             gateway = build_default_gateway()
         self._gateway = gateway
         self._decider = decider or ReplyDecider(api_key=self._api_key)
-        self._limiter = rate_limiter
         # 知识检索：测试可注入假检索器；缺省走组装点（KNOWLEDGE_RETRIEVAL=0
         # 或语料缺失时为 None，功能整体关闭）。任何知识层失败都不影响聊天。
         if knowledge_enabled and knowledge_retriever is None:
@@ -167,20 +157,20 @@ class MultiUserChatService:
         if not message:
             return {"decision": "empty", "ok": True, "reply": None, "pending": 0}
 
-        # 危机识别先行：高危消息绝不被限流挡住（求助的人最怕"歇 X 秒再发"）
+        # 危机识别先行：高危消息优先处理（限流/倾听节奏都让位于安全）
         crisis_hit = crisis.detect(message)
-        if self._limiter is not None and not crisis.is_high(crisis_hit):
-            allowed, retry_after = self._limiter.hit(user.user_id)
-            if not allowed:
-                raise RateLimitedError(retry_after)
 
         with self._session(user.user_id) as sess:
             # 会话切换：重置连续性 + 从历史文件恢复决策上下文（服务重启后
-            # decider 也能看到本会话此前的对话，不再"冷启动误判倾诉节奏"）
+            # decider 也能看到本会话此前的对话，不再"冷启动误判倾诉节奏"）。
+            # 键变成 None（PG 降级）同样要清——旧会话的 recent 若不清掉，
+            # 降级后的"裸调用"仍带着上一会话的内容（跨会话串味的降级残余）
             if sess.conv_key != conv_key:
                 sess.conv_key = conv_key
                 sess.session_started = False
                 sess.pending = []
+                sess.recent = []
+                sess.last_reply_ts = 0.0  # nudge 节奏不跨会话携带
                 if conv_key:
                     restored = conversation_history.load(user.home, conv_key, max_messages=16)
                     sess.recent = [{"role": m["role"], "content": m["text"]} for m in restored]
@@ -208,6 +198,9 @@ class MultiUserChatService:
                 query_text = merged  # 检索查询只用用户原话（不含危机/情绪提示）
                 # 情绪注入：让 ohmo 带着连续的心情说话
                 merged = mood_mod.inject(merged, mood_mod.load(user.home))
+                # 听感背景（音乐感知）：最近在听什么、听感如何——ohmo 可自然
+                # 提起"你循环的那首歌"；3 天内打卡才注入，查询失败静默
+                merged = music_mod.inject(merged, music_mod.fresh_context_line(user.user_id))
                 # 知识注入：常驻行为手册 + 检索命中的知识段落（插在情绪之上，
                 # 让稳定的手册成为 prompt 头部以吃满 DeepSeek 前缀缓存；
                 # user_home 启用学科权重与 auto 自适应）

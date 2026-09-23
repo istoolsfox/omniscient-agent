@@ -18,7 +18,6 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -122,15 +121,26 @@ class RpsGame:
     # ---------- 落盘 ----------
 
     def _log(self, record: dict[str, Any]) -> None:
-        record.setdefault("ts", datetime.now().astimezone().isoformat(timespec="seconds"))
+        from config import now_local
+        from games.store import rotate_log
+
+        record.setdefault("ts", now_local().isoformat(timespec="seconds"))
         path = self._home / RPS_LOG
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        # 与 games/store.append_event 同一轮转策略：rps.jsonl 曾是唯一
+        # 只增不轮转的游戏日志（写它没走 store），无上限刷盘
+        try:
+            if path.stat().st_size > 2 * 1024 * 1024:
+                rotate_log(path, max_lines=2000, max_bytes=2 * 1024 * 1024)
+        except OSError:
+            pass
 
-    # 供外部（如终局洞察）写入节点
+    # 供外部（如终局洞察）写入节点（与 start/move 同一把实例锁，防并发 append 交错）
     def log_event(self, record: dict[str, Any]) -> None:
-        self._log(record)
+        with self._lock:
+            self._log(record)
 
     # ---------- 流程 ----------
 
@@ -229,22 +239,23 @@ class RpsGame:
             }
 
     def last_match_record(self) -> dict[str, Any] | None:
-        """从 jsonl 读最近一局的 end 记录（供洞察生成）。"""
+        """从 jsonl 读最近一局的 end 记录（供洞察生成）。
+
+        尾部回扫（tail_lines）：文件已有轮转上限，全文件逐行扫是白付的 IO。
+        """
+        from users import tail_lines
+
         path = self._home / RPS_LOG
         if not path.exists():
             return None
         last_end = None
-        try:
-            with path.open(encoding="utf-8") as fh:
-                for raw in fh:
-                    try:
-                        row = json.loads(raw)
-                    except json.JSONDecodeError:
-                        continue
-                    if row.get("type") == "end":
-                        last_end = row
-        except OSError:
-            return None
+        for raw in tail_lines(path, max_lines=2000, max_bytes=2 * 1024 * 1024):
+            try:
+                row = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if row.get("type") == "end":
+                last_end = row
         return last_end
 
 

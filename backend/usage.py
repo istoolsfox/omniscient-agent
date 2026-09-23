@@ -26,6 +26,14 @@ def _utc(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).isoformat()
 
 
+def _local_tz_sql() -> str:
+    """业务时区名（SQL 聚合 AT TIME ZONE 用）。服务器 PG 会话时区不保证
+    与用户时区一致——热力/趋势按业务时区分桶，与 config.now_local 同口径。"""
+    from config import local_tz
+
+    return str(local_tz())
+
+
 def record_usage(
     user_id: str,
     usage_type: str,
@@ -68,6 +76,7 @@ def _safe_last(val: Any, default: int = 0) -> int:
 def overview(*, days: int = 7) -> dict[str, Any]:
     """平台级总览：总量、总 token、活跃用户、时段热力、近 N 天趋势。"""
     days = max(1, min(days, 90))
+    tz = _local_tz_sql()
     with pool().connection() as conn:
         totals = conn.execute(
             """SELECT count(*)::int AS calls,
@@ -78,23 +87,23 @@ def overview(*, days: int = 7) -> dict[str, Any]:
                  FROM llm_usage WHERE created_at > now() - make_interval(days => %s)""",
             (days,),
         ).fetchone()
-        # 时段热力（24 小时，跨这个时间窗）
+        # 时段热力（24 小时，跨这个时间窗）——按业务时区的小时分桶
         hourly = conn.execute(
-            """SELECT extract(hour from created_at)::int AS h,
+            """SELECT extract(hour from created_at AT TIME ZONE %s)::int AS h,
                       count(*)::int AS calls,
                       COALESCE(sum(prompt_tokens+completion_tokens),0)::bigint AS tokens
                  FROM llm_usage WHERE created_at > now() - make_interval(days => %s)
                  GROUP BY 1 ORDER BY 1""",
-            (days,),
+            (tz, days),
         ).fetchall()
-        # 近 N 天趋势（按天）
+        # 近 N 天趋势（按天，业务时区日界）
         trend = conn.execute(
-            """SELECT to_char(created_at, 'YYYY-MM-DD') AS day,
+            """SELECT to_char(created_at AT TIME ZONE %s, 'YYYY-MM-DD') AS day,
                       count(*)::int AS calls,
                       COALESCE(sum(prompt_tokens+completion_tokens),0)::bigint AS tokens
                  FROM llm_usage WHERE created_at > now() - make_interval(days => %s)
                  GROUP BY 1 ORDER BY 1""",
-            (days,),
+            (tz, days),
         ).fetchall()
         # 峰值：单小时最大调用量
         peak = conn.execute(
@@ -165,12 +174,12 @@ def user_detail(user_id: str, *, days: int = 7) -> dict[str, Any]:
             (user_id, days),
         ).fetchall()
         hourly = conn.execute(
-            """SELECT extract(hour from created_at)::int AS h,
+            """SELECT extract(hour from created_at AT TIME ZONE %s)::int AS h,
                       count(*)::int AS calls,
                       COALESCE(sum(prompt_tokens+completion_tokens),0)::bigint AS tokens
                  FROM llm_usage WHERE user_id=%s AND created_at > now() - make_interval(days => %s)
-                GROUP BY 1 ORDER BY 1""",
-            (user_id, days),
+                 GROUP BY 1 ORDER BY 1""",
+            (_local_tz_sql(), user_id, days),
         ).fetchall()
         recent = conn.execute(
             """SELECT id, usage_type AS payload_type, model, prompt_tokens, completion_tokens,

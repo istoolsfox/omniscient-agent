@@ -273,5 +273,45 @@ class KnowledgeServiceIntegrationTestCase(unittest.TestCase):
         self.assertNotIn("【系统内部参考资料", captured["prompt"])
 
 
+    def test_semantic_empty_or_short_embedding_response(self) -> None:
+        """回归：embeddings 接口返回空 data / 条数不符必须抛 EmbeddingUnavailable
+        （检索路径可据此降级词法）——旧版 vecs[0] 直接 IndexError 裸崩、
+        zip 静默截断让缺向量的 chunk 落库后才 KeyError。"""
+        from adapters.knowledge_retriever import EmbeddingUnavailable, OpenAICompatEmbedder
+
+        class _Resp:
+            data = []  # 空 data
+
+        class _Embeddings:
+            def create(self, **kw):  # noqa: ANN001
+                return _Resp()
+
+        class _Client:
+            embeddings = _Embeddings()
+
+        emb = OpenAICompatEmbedder.__new__(OpenAICompatEmbedder)  # 绕过 __init__（不建 OpenAI client）
+        emb._model, emb._expect_dim, emb._client = "m", 0, _Client()
+        with self.assertRaises(EmbeddingUnavailable):
+            emb.embed_batch(["文本"])
+
+        class _Resp2:
+            class _Item:
+                index = 0
+                embedding = [0.1, 0.2]
+            data = [_Item()]  # 请求 2 条只回 1 条
+
+        class _Embeddings2:
+            def create(self, **kw):  # noqa: ANN001
+                return _Resp2()
+
+        class _Client2:
+            embeddings = _Embeddings2()
+
+        emb2 = OpenAICompatEmbedder.__new__(OpenAICompatEmbedder)
+        emb2._model, emb2._expect_dim, emb2._client = "m", 2, _Client2()
+        with self.assertRaises(EmbeddingUnavailable):
+            emb2.embed_batch(["文本一", "文本二"])
+
+
 if __name__ == "__main__":
     unittest.main()

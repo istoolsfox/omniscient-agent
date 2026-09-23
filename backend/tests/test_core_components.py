@@ -195,5 +195,35 @@ class HardenedGatewayTestCase(unittest.TestCase):
         self.assertIn("拦截", reply)
 
 
+    def test_bgtasks_cap_drops_overflow(self) -> None:
+        """回归：后台任务派发有并发上限，超限丢弃（返回 False）而不是
+        无界 spawn——mood/沉淀/权重/洞察共用这道闸。"""
+        import threading
+        from unittest import mock
+
+        import core.bgtasks as bg
+
+        started = threading.Event()
+        release = threading.Event()
+
+        def blocker() -> None:
+            started.set()
+            release.wait(2)
+
+        # 复位计数：全量跑套件时此前用例可能已派发未结束的后台任务，
+        # 计数不清零会让本用例的"第一发受理"也变成丢弃（顺序依赖）
+        with bg._lock:
+            bg._active = 0
+        try:
+            with mock.patch.object(bg, "_MAX", 1):
+                ok1 = bg.spawn(blocker, name="t1")
+                ok2 = bg.spawn(blocker, name="t2")  # 唯一槽位被占 → 丢弃
+            self.assertTrue(ok1)
+            self.assertFalse(ok2)
+            self.assertTrue(started.wait(2))
+        finally:
+            release.set()
+
+
 if __name__ == "__main__":
     unittest.main()

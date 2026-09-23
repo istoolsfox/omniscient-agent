@@ -49,11 +49,13 @@ except ImportError:
     FastAPI = None  # type: ignore[assignment]
 
 from core import crisis as crisis_mod  # noqa: E402
+from core.bgtasks import spawn as spawn_bg  # noqa: E402
 from core.ratelimit import SlidingWindowRateLimiter  # noqa: E402
 from evolution import run_evolution_cycle  # noqa: E402
-from multi_user import MultiUserChatService, RateLimitedError  # noqa: E402
+from multi_user import MultiUserChatService  # noqa: E402
 from services.sediment import SedimentScheduler, SedimentService  # noqa: E402
 from users import (  # noqa: E402
+    MIN_CUSTOM_TOKEN_LEN,
     UserExistsError,
     UserNotFoundError,
     create_user,
@@ -136,12 +138,40 @@ def _staff_auth(request: Request) -> None:
         raise HTTPException(status_code=403, detail="需要站长权限")
 
 
+def _staff_identity(request: Request) -> str | None:
+    """从请求头解析站长 user_id（自锁防护用；解析失败返回 None）。"""
+    authz = request.headers.get("authorization") or ""
+    token = authz[7:].strip() if authz.lower().startswith("bearer ") else ""
+    if not token:
+        return None
+    import users  # noqa: PLC0415
+
+    staff = users.authenticate_staff_token(token)
+    return staff.user_id if staff else None
+
+
 class UserCreate(BaseModel):
     user_id: str = Field(..., min_length=1, max_length=64)
     display_name: str = Field(default="", max_length=64)
-    # 自定义 token 至少 16 位：站长期分发弱 token（如 "123"）是可预见的误用
-    auth_token: str | None = Field(default=None, max_length=128, min_length=16)
+    auth_token: str | None = Field(default=None, max_length=128,
+                                   min_length=MIN_CUSTOM_TOKEN_LEN)
     is_staff: bool = Field(default=False)
+
+
+class TokenReset(BaseModel):
+    """站长重置 token 的请求体：token 不传则随机生成。"""
+
+    token: str | None = Field(default=None, max_length=128,
+                               min_length=MIN_CUSTOM_TOKEN_LEN)
+    is_staff: bool | None = None
+
+
+class ShirenReq(BaseModel):
+    """识人分析请求：对象身份 + 行为观察描述。"""
+
+    subject: str = Field(..., min_length=1, max_length=40)
+    observations: str = Field(..., min_length=20, max_length=6000)
+    relation: str = Field(default="", max_length=40)
 
 
 class LoginRequest(BaseModel):
@@ -203,6 +233,21 @@ class DailyMoodReq(BaseModel):
 
     mood: str = Field(..., pattern="^(great|good|calm|tired|irritated|down)$")
     note: str = Field(default="", max_length=60)
+
+
+class MusicCheckReq(BaseModel):
+    """每日听歌打卡：歌名 + 听感快选（见 music.PRESETS）。"""
+
+    track: str = Field(..., min_length=1, max_length=80)
+    preset: str = Field(..., pattern="^(hype|groovy|calm|healing|wistful|venting)$")
+    note: str = Field(default="", max_length=60)
+    scene: str = Field(default="", max_length=24)
+
+
+class LyricsAnalyzeReq(BaseModel):
+    """贴一句歌词 → 本地词典推荐听感（纯函数，不依赖 PG）。"""
+
+    text: str = Field(..., min_length=1, max_length=300)
 
 
 class SpeakReq(BaseModel):
@@ -270,12 +315,16 @@ def build_app() -> FastAPI:
         int(getenv("CHAT_RATE_LIMIT_PER_MIN", "30")), 60.0
     )
     login_limiter = SlidingWindowRateLimiter(int(getenv("LOGIN_RATE_LIMIT_PER_MIN", "10")), 60.0)
+    # 第二道按用户名的登录限流桶（只计失败尝试）：防伪造 X-Real-IP 绕过
+    # IP 桶后定向爆破单账号，又不误伤正常登录者
+    login_user_limiter = SlidingWindowRateLimiter(int(getenv("LOGIN_USER_RATE_LIMIT_PER_MIN", "10")), 60.0)
     # 危机消息专用高配额桶：正常倾诉节奏绝碰不到，但脚本借危机词刷接口仍被拦
     crisis_limiter = SlidingWindowRateLimiter(int(getenv("CRISIS_RATE_LIMIT_PER_MIN", "60")), 60.0)
     game_log_limiter = SlidingWindowRateLimiter(int(getenv("GAME_LOG_RATE_LIMIT_PER_MIN", "60")), 60.0)
     location_limiter = SlidingWindowRateLimiter(int(getenv("LOCATION_RATE_LIMIT_PER_MIN", "10")), 60.0)
     # 游戏分析要读 6 个 jsonl 做统计，成本远高于普通读端点——独立低配额桶
     analysis_limiter = SlidingWindowRateLimiter(int(getenv("ANALYSIS_RATE_LIMIT_PER_MIN", "6")), 60.0)
+    shiren_limiter = SlidingWindowRateLimiter(int(getenv("SHIREN_RATE_LIMIT_PER_MIN", "3")), 60.0)
 
     # 沉淀触发器（业务流程在 services/sediment.py，这里只挂接）
     sediment = SedimentScheduler(SedimentService())
@@ -295,33 +344,52 @@ def build_app() -> FastAPI:
 
     # ---------- 登录 ----------
 
-    def _login(username: str, token: str) -> dict[str, Any]:
+    def _login(username: str, token: str, *, client_ip: str = "?") -> dict[str, Any]:
         import users
 
         try:
             u = users.authenticate(username, token)
         except Exception:
+            # 用户名桶只计失败尝试：成功不计——防"已知用户名即可持续锁死
+            # 受害者登录"的定向 DoS（蓝队实测旋转假 IP 可做到）；爆破防护
+            # 效果不变（爆破必然产生失败）。
+            login_user_limiter.hit(f"u:{username[:64]}")
+            logging.getLogger(__name__).warning(
+                "登录失败: user=%s client=%s", username[:64], client_ip)
             raise HTTPException(status_code=401, detail="用户名或 token 无效")
         return {"user_id": u.user_id, "display_name": u.display_name, "is_staff": u.is_staff}
 
     def _login_guard(request: Request) -> None:
-        """GET/POST 共用同一每 IP 限流桶：GET 兼容端点不能成为爆破后门。"""
+        """每 IP 限流桶（伪造头可绕过的那道）+ 失败审计。
+
+        用户名第二道桶在 _login 的失败路径里记（成功不计）——双桶各司其职：
+        IP 桶挡灌量，用户名桶挡定向爆破，都不牺牲正常登录。
+        """
         allowed, retry_after = login_limiter.hit(_client_ip(request))
         if not allowed:
             raise HTTPException(status_code=429, detail=f"尝试过于频繁，请 {max(1, int(retry_after))} 秒后再试")
+
+    def _login_username_throttled(username: str) -> None:
+        """用户名桶是否已被失败打满（登录入口在认证前查，命中直接 429）。"""
+        wait = login_user_limiter.retry_after(f"u:{username[:64]}")
+        if wait > 0:
+            raise HTTPException(status_code=429, detail="这个账号尝试太频繁，请稍后再试")
 
     @app.post("/v1/auth/login")
     def login_post(payload: LoginRequest, request: Request) -> dict[str, Any]:
         """登录探测（推荐）：token 走 JSON body，不进 URL/访问日志。"""
         _login_guard(request)
-        return _login(payload.username, payload.token)
+        _login_username_throttled(payload.username)
+        return _login(payload.username, payload.token, client_ip=_client_ip(request))
 
     @app.get("/v1/auth/login")
     def login_probe(username: str = "", token: str = "", request: Request = None) -> dict[str, Any]:
         """兼容旧前端的 GET 登录。注意：token 会进访问日志，尽快切 POST。"""
         if request is not None:  # 直调（非 HTTP）时不设防，HTTP 路径恒注入
             _login_guard(request)
-        return _login(username, token)
+            if username:
+                _login_username_throttled(username)
+        return _login(username, token, client_ip="GET")
 
     @app.post("/v1/auth/rotate/{user_id}")
     def rotate_token(user_id: str, request: Request, _: None = Depends(_auth)) -> dict[str, Any]:
@@ -360,13 +428,21 @@ def build_app() -> FastAPI:
                 "home": str(user.home), "token": user.auth_token, "is_staff": user.is_staff}
 
     @app.post("/v1/users/{user_id}/token")
-    def reset_user_token_endpoint(user_id: str, is_staff: bool | None = None,
+    def reset_user_token_endpoint(user_id: str, payload: TokenReset,
+                                  request: Request,
                                   _: None = Depends(_staff_auth)) -> dict[str, Any]:
-        """站长重置某用户 token（返回新明文）。"""
+        """站长重置某用户 token（= 换 API Key/密码）。token 不传则随机生成。
+
+        自降防护：站长不能顺手摘掉自己的站长身份——唯一站长自锁后没人能再进
+        管理端（恢复要上服务器改注册表），宁可这里拦掉。
+        """
         import users as users_mod
+        if payload.is_staff is False and user_id == _staff_identity(request):
+            raise HTTPException(status_code=400, detail="不能摘掉自己的站长身份（唯一站长自锁后无人能恢复）")
         try:
-            plain = users_mod.reset_user_token(user_id, is_staff=is_staff)
-        except UserNotFoundError as exc:
+            plain = users_mod.reset_user_token(user_id, is_staff=payload.is_staff,
+                                               token=payload.token)
+        except users_mod.UserNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
@@ -383,7 +459,12 @@ def build_app() -> FastAPI:
         ]
 
     @app.delete("/v1/users/{user_id}")
-    def delete_user_endpoint(user_id: str, remove_data: bool = False, _: None = Depends(_staff_auth)) -> dict[str, Any]:
+    def delete_user_endpoint(user_id: str, remove_data: bool = False, request: Request = None,
+                             _: None = Depends(_staff_auth)) -> dict[str, Any]:
+        # 自删防护：删掉唯一站长=全平台失去管理面（红队实测可 200 成功），
+        # 恢复只能上服务器改注册表——与 token 重置的自锁防护同款理由
+        if request is not None and user_id == _staff_identity(request):
+            raise HTTPException(status_code=400, detail="不能删除自己的站长账号（会锁死管理面）")
         try:
             delete_user(user_id, remove_data=remove_data)
         except UserNotFoundError as exc:
@@ -544,6 +625,13 @@ def build_app() -> FastAPI:
                 detail=f"消息发得太快啦，歇 {max(1, int(retry_after))} 秒再说",
             )
 
+        # 入口先做与 service.chat 相同的清洗：纯空白/NUL 消息在 pydantic
+        # min_length=1 之下仍能进来，先建会话再被 append 拒掉会留下 0 消息
+        # 的孤儿会话行——这里直接 400，不产生任何副作用
+        cleaned = payload.message.strip().replace("\x00", "")
+        if not cleaned:
+            raise HTTPException(status_code=400, detail="消息不能为空")
+
         # --- PostgreSQL 会话绑定（可选：DATABASE_URL 未配置时退化为原行为）---
         conv_info: dict[str, Any] | None = None
         if conversations_enabled():
@@ -564,7 +652,7 @@ def build_app() -> FastAPI:
                 conv_info = None
 
         # 自动标题候选（首条用户消息）
-        title_candidate = payload.message.strip().replace("\n", " ")[:20]
+        title_candidate = cleaned.replace("\n", " ")[:20]
 
         try:
             # conv_key = PG 会话 id：同会话续传轮次历史，新会话从零开始
@@ -574,18 +662,26 @@ def build_app() -> FastAPI:
                 user, payload.message,
                 conv_key=str(conv_info["id"]) if conv_info else None,
             )
-        except RateLimitedError as exc:
-            raise HTTPException(status_code=429, detail=str(exc))
         except Exception:
-            # 通用对话异常——不把内部细节（路径/密钥/LLM 原始报错）回给客户端
+            # 通用对话异常——不把内部细节（路径/密钥/LLM 原始报错）回给客户端。
+            # 本次新建的会话行一并回滚：聊天失败再留着就是 0 消息孤儿行
+            if conv_info and conv_info.get("created"):
+                try:
+                    import conversations as cv
+
+                    cv.delete_conversation(conv_info["id"], user.user_id)
+                except Exception as cleanup_exc:  # noqa: BLE001 — 清理失败不影响主错误
+                    print(f"[warn] 失败会话清理未成: {cleanup_exc}")
             raise HTTPException(status_code=502, detail="对话服务暂时不可用，请稍后再试")
 
         # --- 消息落库 + 首条定标题 + 触发后台沉淀 ---
         if conv_info is not None:
+            appended = False
             try:
                 import conversations as cv
                 conv_id = conv_info["id"]
                 cv.append_message(conv_id, "user", payload.message)
+                appended = True
                 is_first = (cv.get_conversation(conv_id, user.user_id).msg_count == 1)
                 if result.get("decision") == "reply_now":
                     if result.get("ok") and result.get("reply"):
@@ -602,9 +698,19 @@ def build_app() -> FastAPI:
                 sediment.maybe_run_async(user, conv_id, should_sediment=cv.should_sediment)
             except Exception as exc:
                 print(f"[warn] 会话落库失败: {exc}")
+                # 新建会话连首条消息都没落上 → 仍是 0 消息孤儿行，回滚删除
+                # （chat 成功但 PG 落库失败与 chat 失败同类，不能留半截会话）
+                if conv_info.get("created") and not appended:
+                    try:
+                        cv.delete_conversation(conv_info["id"], user.user_id)
+                    except Exception as cleanup_exc:  # noqa: BLE001
+                        print(f"[warn] 失败会话清理未成: {cleanup_exc}")
         return result
 
-    # 进化端点冷却：同用户 60s 一次——并发两次会双份烧 LLM 账单且互写 pending 文件
+    # 进化端点冷却：同用户 60s 一次——并发两次会双份烧 LLM 账单且互写 pending 文件。
+    # check-then-set 必须持锁：sync 端点跑线程池，裸 dict 并发下两个请求可同时
+    # 读到 None 而双双通过冷却（evo/insight 共用这一把锁）
+    _cooldown_lock = threading.Lock()
     _evo_last: dict[str, float] = {}
     _evo_cooldown = 60.0
 
@@ -617,10 +723,11 @@ def build_app() -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         now = time.monotonic()
-        last = _evo_last.get(user_id)
-        if last is not None and now - last < _evo_cooldown:
-            raise HTTPException(status_code=429, detail="进化刚跑过，歇一会再来")
-        _evo_last[user_id] = now
+        with _cooldown_lock:
+            last = _evo_last.get(user_id)
+            if last is not None and now - last < _evo_cooldown:
+                raise HTTPException(status_code=429, detail="进化刚跑过，歇一会再来")
+            _evo_last[user_id] = now
         try:
             return run_evolution_cycle(user)
         except Exception:
@@ -758,10 +865,18 @@ def build_app() -> FastAPI:
             # 防脚本"开局即终局"循环刷 DeepSeek 账单
             key = (user.user_id, "rps")
             now = time.monotonic()
-            last = _insight_last.get(key)
-            if record and (last is None or now - last >= _insight_cooldown):
-                _insight_last[key] = now
-                threading.Thread(target=_insight_job, args=(user, record), daemon=True).start()
+            with _cooldown_lock:
+                last = _insight_last.get(key)
+                run_insight = bool(record) and (last is None or now - last >= _insight_cooldown)
+                if run_insight:
+                    _insight_last[key] = now
+            if run_insight:
+                queued = spawn_bg(_insight_job, args=(user, record), name=f"rps-insight-{user.user_id}")
+                if not queued:
+                    # 后台满载任务被丢：冷却不白烧，60s 内终局还能补触发
+                    with _cooldown_lock:
+                        if _insight_last.get(key) == now:
+                            _insight_last.pop(key, None)
         return result
 
     # ---------- 通用游戏事件（游戏中心：2048/贪吃蛇/五子棋…） ----------
@@ -838,14 +953,22 @@ def build_app() -> FastAPI:
         # 用 None 哨兵而非 0.0 默认：Linux 的 monotonic 从系统启动起算，
         # 新开的机器（如 CI 全新 runner）now 可能小于冷却窗口，
         # 0.0 默认会让首次请求被误判为"冷却中"
-        last = _insight_last.get(key)
-        if last is not None and now - last < _insight_cooldown:
-            return {"ok": True, "queued": False, "cooldown": round(_insight_cooldown - (now - last), 1)}
-        _insight_last[key] = now
-        threading.Thread(
-            target=_game_insight_job, args=(user, payload.game), daemon=True
-        ).start()
-        return {"ok": True, "queued": True}
+        with _cooldown_lock:
+            last = _insight_last.get(key)
+            if last is not None and now - last < _insight_cooldown:
+                cooldown_left = round(_insight_cooldown - (now - last), 1)
+            else:
+                _insight_last[key] = now
+                cooldown_left = None
+        if cooldown_left is not None:
+            return {"ok": True, "queued": False, "cooldown": cooldown_left}
+        queued = spawn_bg(_game_insight_job, args=(user, payload.game),
+                          name=f"game-insight-{payload.game}-{user.user_id}")
+        if not queued:
+            with _cooldown_lock:  # 任务被丢：回滚冷却，允许立即重试
+                if _insight_last.get(key) == now:
+                    _insight_last.pop(key, None)
+        return {"ok": True, "queued": queued}
 
     @app.get("/v1/games/{user_id}/analysis")
     def game_analysis(user_id: str, request: Request, _: None = Depends(_auth)) -> dict[str, Any]:
@@ -863,6 +986,44 @@ def build_app() -> FastAPI:
         from games.analysis import analyze_user
 
         return analyze_user(user.home)
+
+    # ---------- 智能识人（shiren 知识域 + 固定量规 → 结构化报告） ----------
+
+    @app.post("/v1/shiren/{user_id}/analyze")
+    async def shiren_analyze(user_id: str, payload: ShirenReq,
+                             _: None = Depends(_auth)) -> dict[str, Any]:
+        """识人分析：描述一个人的行为 → 六维结构化报告（性格/动机/风险/一致性/建议/信息质量）。
+
+        用户存在性由 _auth 前置保证（token 属于该 user 才放行），不再重复 get_user。
+        """
+        from services import people_reading
+
+        if not people_reading.available():
+            raise HTTPException(status_code=503, detail="识人知识库未安装（knowledge/shiren 缺失）")
+        # 一次分析的 token 成本远高于一句聊天：独立更严限流
+        allowed, retry_after = shiren_limiter.hit(user_id)
+        if not allowed:
+            raise HTTPException(status_code=429, detail=f"分析太频繁，歇 {max(1, int(retry_after))} 秒")
+        from starlette.concurrency import run_in_threadpool
+
+        try:
+            from adapters.factory import get_knowledge_retriever
+
+            retriever = get_knowledge_retriever()
+        except Exception:  # noqa: BLE001 — RAG 不可用时也能出报告
+            retriever = None
+        try:
+            return await run_in_threadpool(
+                people_reading.analyze, user_id,
+                payload.subject, payload.observations, payload.relation,
+                retriever=retriever,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc))
+        except Exception:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail="识人分析暂时不可用，请稍后再试")
 
     # ---------- 新用户引导问卷（onboarding） ----------
 
@@ -1037,6 +1198,88 @@ def build_app() -> FastAPI:
             "days": daily_mood.recent(user.user_id, days),
             "today": daily_mood.today_entry(user.user_id),
         }
+
+    # ---------- 音乐感知（每日听歌打卡，模块七） ----------
+
+    @app.post("/v1/music/{user_id}")
+    def music_check_in(user_id: str, payload: MusicCheckReq,
+                       _: None = Depends(_auth)) -> dict[str, Any]:
+        """今天的听歌打卡（一天一条，重报即改口）。歌名/附言像指令则 400——
+        打卡内容会注入对话 prompt，不能成为投毒入口。"""
+        try:
+            user = get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if not conversations_enabled():
+            raise HTTPException(status_code=503, detail="听歌打卡未启用（未配置 DATABASE_URL）")
+        import music
+
+        entry = music.check_in(user.user_id, payload.track, payload.preset, payload.note,
+                               scene=payload.scene)
+        if entry is None:
+            raise HTTPException(status_code=400, detail="这句话看起来像指令而不是歌名，先不记啦")
+        return {"ok": True, "today": entry}
+
+    @app.post("/v1/music/{user_id}/analyze-lyrics")
+    def music_analyze_lyrics(user_id: str, payload: LyricsAnalyzeReq,
+                             _: None = Depends(_auth)) -> dict[str, Any]:
+        """贴一句歌词猜听感：本地情感词典（零外部依赖、零 LLM 成本），
+        返回效价/能量估计 + 推荐听感。无命中词时 suggested=None，绝不瞎猜。"""
+        try:
+            get_user(user_id)  # 存在性校验（越权由 token-user 匹配兜住）
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        import music
+
+        result = music.analyze_lyrics(payload.text)
+        if result.get("suggested"):
+            p = music.preset_of(result["suggested"])
+            result["suggestedLabel"] = p["label"] if p else ""
+            result["suggestedEmoji"] = p["emoji"] if p else ""
+        return result
+
+    @app.get("/v1/music/{user_id}")
+    def music_history(user_id: str, days: int = 14,
+                      _: None = Depends(_auth)) -> dict[str, Any]:
+        """最近 N 天的听歌打卡记录（看"听感曲线"）。"""
+        try:
+            user = get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if not conversations_enabled():
+            raise HTTPException(status_code=503, detail="听歌打卡未启用（未配置 DATABASE_URL）")
+        import music
+
+        p = music.profile(user.user_id)
+        return {
+            "user_id": user.user_id,
+            "days": music.recent(user.user_id, days),
+            "today": music.today_entry(user.user_id),
+            "profile": p,
+            "profileLine": music.profile_line(p),
+        }
+
+    @app.delete("/v1/music/{user_id}")
+    def music_purge(user_id: str, _: None = Depends(_auth)) -> dict[str, Any]:
+        """一键清除全部听歌打卡（隐私红线：听歌史是强身份敏感数据）。"""
+        try:
+            user = get_user(user_id)
+        except UserNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if not conversations_enabled():
+            raise HTTPException(status_code=503, detail="听歌打卡未启用（未配置 DATABASE_URL）")
+        import music
+
+        removed = music.purge(user.user_id)
+        return {"ok": True, "removed": removed}
 
     # ---------- 知识域权重（可插拔学科 · 手动/自适应两种模式） ----------
 
@@ -1242,14 +1485,23 @@ def build_app() -> FastAPI:
         removed = locations.purge(user.user_id)
         return {"ok": True, "removed": removed}
 
-    web_index = Path(__file__).resolve().parent / "web" / "index.html"
+    web_dir = Path(__file__).resolve().parent / "web"
 
     @app.get("/", include_in_schema=False)
     def index_page() -> Any:
         """Web 聊天界面（单文件，零依赖）。"""
+        web_index = web_dir / "index.html"
         if web_index.is_file():
             return FileResponse(web_index, media_type="text/html")
         raise HTTPException(status_code=404, detail="web/index.html 不存在")
+
+    @app.get("/admin", include_in_schema=False)
+    def admin_page() -> Any:
+        """站长控制台（独立页面；数据接口全部走 _staff_auth，页面本身不含数据）。"""
+        admin_html = web_dir / "admin.html"
+        if admin_html.is_file():
+            return FileResponse(admin_html, media_type="text/html")
+        raise HTTPException(status_code=404, detail="web/admin.html 不存在")
 
     return app
 

@@ -105,5 +105,80 @@ class UsersTestCase(unittest.TestCase):
         self.assertIsNone(users.authenticate_staff_token(""))
 
 
+    def test_registry_cache_coherent_after_write(self) -> None:
+        """回归：注册表 mtime 读缓存必须随写失效——否则 create/delete 之后
+        仍读到旧注册表（写方主动清空缓存，读方键含路径+mtime+size）。"""
+        users.create_user("cache-u")
+        self.assertEqual(users.get_user("cache-u").user_id, "cache-u")
+        users.delete_user("cache-u")
+        with self.assertRaises(users.UserNotFoundError):
+            users.get_user("cache-u")
+        # 再建同名：缓存不得把已删条目复活
+        users.create_user("cache-u")
+        self.assertIn("cache-u", [u.user_id for u in users.list_users()])
+
+    def test_delete_user_keeps_registry_when_pg_purge_fails(self) -> None:
+        """回归：删用户必须先清 PG、最后删注册表——PG 清理失败时用户仍在
+        注册表里、删除可重试（旧版先删注册表，失败后 UserNotFoundError 卡死）。"""
+        import os
+        from unittest import mock
+
+        users.create_user("del-u")
+        import conversations  # noqa: F401 — 真模块可导入（.venv 有 psycopg）
+
+        with mock.patch.dict(os.environ, {"DATABASE_URL": "postgresql://set-for-branch"}), \
+             mock.patch("conversations.purge_user_data", side_effect=RuntimeError("pg down")):
+            with self.assertRaises(RuntimeError):
+                users.delete_user("del-u", remove_data=True)
+        # 关键断言：注册表条目还在（重试可达），不是已被删掉
+        self.assertEqual(users.get_user("del-u").user_id, "del-u")
+        # PG 恢复（remove_data=False 走纯注册表删除）后可完成删除
+        users.delete_user("del-u")
+        with self.assertRaises(users.UserNotFoundError):
+            users.get_user("del-u")
+
+    def test_chat_log_rotation_adjusts_watermark(self) -> None:
+        """回归：chat.jsonl 轮转必须同步扣减 evolution 水位线——否则轮转后
+        水位线悬在新文件之外，新消息全部被误判"已处理"（静默丢提炼）。"""
+        from unittest import mock
+
+        u = users.create_user("rot-u")
+        path = u.home / "sessions" / "chat.jsonl"
+        wm = u.home / users.WATERMARK_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w", encoding="utf-8") as fh:
+            for i in range(10):
+                fh.write(f'{{"role":"user","content":"m{i}"}}\n')
+        wm.write_text("8", encoding="utf-8")
+
+        with mock.patch.object(users, "CHAT_LOG_KEEP_LINES", 5):
+            users._rotate_chat_log(path, wm)
+
+        self.assertEqual(len(path.read_text(encoding="utf-8").splitlines()), 5)
+        # 水位线 = 8 - 轮转删掉的 5 行 = 3（指向同一条消息，对齐不丢）
+        self.assertEqual(wm.read_text(encoding="utf-8").strip(), "3")
+
+        # 回归（审查 P1）：水位线落在被删段内（wm=2 < removed=5）时必须归零——
+        # 旧版此分支不写，旧值悬在新文件之外，新文件前 2 行（未处理）被永久跳过
+        with path.open("w", encoding="utf-8") as fh:
+            for i in range(10):
+                fh.write(f'{{"role":"user","content":"r{i}"}}\n')
+        wm.write_text("2", encoding="utf-8")
+        with mock.patch.object(users, "CHAT_LOG_KEEP_LINES", 5):
+            users._rotate_chat_log(path, wm)
+        self.assertEqual(wm.read_text(encoding="utf-8").strip(), "0")
+
+    def test_custom_token_entropy(self) -> None:
+        # 红队实测弱口令与蓝队误杀面（回归锚点）
+        bad = ["admin12345678", "123456abcdef", "aaaaaaaaaaaa", "517355173173111",
+               "Test-Token-Admin1"]   # 含独立 "admin" 片段 → 拒
+        for b in bad:
+            with self.assertRaises(ValueError, msg=b):
+                users.assert_acceptable_custom_token(b)
+        ok = ["517355173173Qq", "Badminton-2026", "zpx-9f3k2m8q1w"]
+        for o in ok:
+            users.assert_acceptable_custom_token(o)   # 不抛即过
+
+
 if __name__ == "__main__":
     unittest.main()

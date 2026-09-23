@@ -478,6 +478,8 @@ def generate_message(
             window_hint += "\n用户有熬夜习惯，深夜慰问时别只说教，温柔提醒就好。"
         if awareness.get("mood_hint"):
             window_hint += f"\n{awareness['mood_hint']}"
+        if awareness.get("music_hint"):
+            window_hint += f"\n{awareness['music_hint']}"
     user_payload = f"{window_hint}\n\n{persona or '（暂无用户画像）'}"
 
     try:
@@ -625,6 +627,18 @@ def run_cycle_for_user(user_home: Path, *, api_key: str, now: datetime | None = 
         if daily_mood.low_mood_streak(user_id):
             _awareness["mood_hint"] = ("用户最近连着几次心情报到都是低落/烦躁，这次只轻轻陪着，"
                                        "别追问近况、别说教、别 cheer up，让他知道你在就行")
+    except Exception:
+        pass
+    try:
+        # 音乐感知：连续低沉听感 → 问候转柔并可顺着音乐聊。
+        # 悲伤音乐悖论（Sachs 2015）：深夜循环伤感的歌要的是"我在"不是"开心点"
+        import music
+
+        if music.low_streak(user_id):
+            _awareness["music_hint"] = (
+                "用户最近几次听歌打卡都是伤感/发泄向的歌。这次问候可以顺着音乐轻轻陪——"
+                "比如自然地提起那首歌，让他感觉被看见；但别追问、别说教、别劝他听点开心的"
+            )
     except Exception:
         pass
     try:

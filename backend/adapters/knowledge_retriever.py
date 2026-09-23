@@ -191,6 +191,13 @@ class OpenAICompatEmbedder:
         clipped = [t[:_EMBED_TEXT_CAP] for t in texts]
         resp = self._client.embeddings.create(model=self._model, input=clipped)
         vecs = [item.embedding for item in sorted(resp.data, key=lambda d: d.index)]
+        # 空 data 是上游异常形态（非本地错误），归一抛 EmbeddingUnavailable：
+        # 检索路径能据此降级词法，裸 IndexError 只会让调用方整体崩掉
+        if not vecs:
+            raise EmbeddingUnavailable("embeddings 接口返回空 data")
+        if len(vecs) != len(clipped):
+            raise EmbeddingUnavailable(
+                f"embeddings 返回条数不符：请求 {len(clipped)}，实际 {len(vecs)}")
         if self._expect_dim and len(vecs[0]) != self._expect_dim:
             raise EmbeddingUnavailable(
                 f"embedding 维度不符：期望 {self._expect_dim}，实际 {len(vecs[0])}（检查 EMBEDDING_DIM）")
@@ -281,6 +288,12 @@ def build_index(knowledge_dir: Path, embedder: Any, out_path: Path,
         if i + _BATCH < len(entries):
             time.sleep(0.05)  # 语义 provider 轻微限速；词法无感
 
+    # 条数不符宁可整轮失败也不静默截断：zip 会悄悄丢掉尾部条目，
+    # 缺向量的 chunk 落库后在检索打分处才 KeyError（更难排查）
+    if len(vectors) != len(entries):
+        raise EmbeddingUnavailable(
+            f"embedding 返回条数不符：语料 {len(entries)} 块，返回 {len(vectors)} 条向量")
+
     dense = isinstance(vectors[0], list)
     for entry, vec in zip(entries, vectors):
         entry.pop("embed")
@@ -356,12 +369,17 @@ class LocalKnowledgeRetriever:
                 logger.warning("KNOWLEDGE_MIN_SCORE=%r 不是数字，回退默认阈值", raw)
         return 0.32 if index["mode"] == "dense" else 0.08
 
-    def search(self, query: str, top_k: int = 3,
+    def search(self, query: str, top_k: int | None = None,
                domain_weights: dict[str, float] | None = None) -> list[KnowledgeHit]:
         query = (query or "").strip()
         if not query:
             return []
-        top_k = max(1, _env_int("KNOWLEDGE_TOP_K", top_k))
+        # env 只在调用方未显式指定时作为缺省，并钳到 [1, 20]：旧版无条件用
+        # env 覆盖调用方参数（top_k 形参名存实亡），且无上限——配 1000 会
+        # 把检索结果全量注入 prompt
+        if top_k is None:
+            top_k = _env_int("KNOWLEDGE_TOP_K", 3)
+        top_k = max(1, min(top_k, 20))
         try:
             index, embedder = self._ready()
         except Exception as exc:  # noqa: BLE001 — 知识层自兜底

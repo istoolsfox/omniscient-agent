@@ -46,7 +46,14 @@ OMNISCIENT_ROOT = Path(getenv("OMNISCIENT_ROOT") or str(Path.home() / ".omniscie
 REGISTRY_PATH = OMNISCIENT_ROOT / "users.json"
 USER_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
+# 会话日志水位线文件（evolution 提炼进度；轮转 chat.jsonl 时联动扣减，见 append_session_log）
+WATERMARK_FILE = "sessions/.watermark"
+
 _REGISTRY_LOCK = threading.Lock()
+# 注册表读缓存：键为 (mtime_ns, size)，未变化直接复用解析结果。
+# 注册表是每个鉴权请求的必经之路，旧版每请求 3+ 次全量读+JSON 解析。
+# 跨进程写入方（CLI/服务端）都走原子替换 → mtime/size 必变，缓存不会读到旧值。
+_REGISTRY_CACHE: tuple[tuple[str, int, int], dict] | None = None
 
 # 进程级环境交换互斥：inproc 网关整窗换 os.environ（sandbox_env）期间，
 # 任何"读进程环境构造子进程 env"的代码（user_env 调用方）都必须持此锁，
@@ -120,20 +127,29 @@ def user_dir(user_id: str) -> Path:
 # ---------- 注册表 ----------
 
 def _read_registry_unlocked() -> dict:
+    global _REGISTRY_CACHE
     if not REGISTRY_PATH.exists():
         return {}
     try:
+        stat = REGISTRY_PATH.stat()
+        key = (str(REGISTRY_PATH), stat.st_mtime_ns, stat.st_size)
+        if _REGISTRY_CACHE is not None and _REGISTRY_CACHE[0] == key:
+            return _REGISTRY_CACHE[1]
         data = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
+        data = data if isinstance(data, dict) else {}
+        _REGISTRY_CACHE = (key, data)
+        return data
     except (json.JSONDecodeError, OSError):
         return {}
 
 
 def _write_registry_unlocked(reg: dict) -> None:
+    global _REGISTRY_CACHE
     REGISTRY_PATH.parent.mkdir(parents=True, exist_ok=True)
     tmp = REGISTRY_PATH.with_name(REGISTRY_PATH.name + ".tmp")
     tmp.write_text(json.dumps(reg, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp, REGISTRY_PATH)
+    _REGISTRY_CACHE = None  # 主动失效：读方不必依赖 mtime 变化检测
 
 
 def _now() -> str:
@@ -174,6 +190,8 @@ def create_user(user_id: str, display_name: str = "", *, soul_text: str | None =
         _provision_home(home, soul_text, user_text)
         created_at = _now()
         plain = auth_token or _make_token()
+        if auth_token is not None:
+            assert_acceptable_custom_token(plain)   # 与重置同一套熵检查，单点策略
         reg[user_id] = {
             "display_name": display_name or user_id,
             "created_at": created_at,
@@ -186,13 +204,8 @@ def create_user(user_id: str, display_name: str = "", *, soul_text: str | None =
                 created_at=created_at, auth_token=plain, is_staff=bool(is_staff))
 
 
-def get_user(user_id: str) -> User:
-    user_id = validate_user_id(user_id)
-    with _REGISTRY_LOCK:
-        reg = _read_registry_unlocked()
-        entry = reg.get(user_id)
-    if entry is None:
-        raise UserNotFoundError(f"用户 {user_id} 不存在，请先创建")
+def _user_from_entry(user_id: str, entry: dict) -> User:
+    """注册表条目 → User（含 home 防篡改回落，get_user 与 staff 批量比对共用）。"""
     # 防御性校验：注册表里的 home 若被篡改指向沙箱外，一律回落到标准位置，
     # 避免聊天日志/情绪/outbox 被重定向写到任意路径（与 delete_user 的防护对齐）
     expected = (OMNISCIENT_ROOT / "users" / user_id).resolve()
@@ -216,52 +229,111 @@ def get_user(user_id: str) -> User:
     )
 
 
-def authenticate(user_id: str, token: str) -> User:
-    """登录校验：user_id + 明文 token，比对注册表哈希（常量时间）。
-
-    成功返回该用户（不含明文 token）；失败抛 ValueError。
-    """
-    user = get_user(user_id)
-    want = hash_token(token)
-    stored = user_hashed_token(user_id)
-    if not stored or not secrets.compare_digest(want, stored):
-        raise ValueError("无效的 token")
-    return user
-
-
-def user_hashed_token(user_id: str) -> str:
-    """取某用户注册表里的 token 哈希（不存在返回空）。"""
+def get_user(user_id: str) -> User:
     user_id = validate_user_id(user_id)
     with _REGISTRY_LOCK:
         reg = _read_registry_unlocked()
         entry = reg.get(user_id)
+    if entry is None:
+        raise UserNotFoundError(f"用户 {user_id} 不存在，请先创建")
+    return _user_from_entry(user_id, entry)
+
+
+def _get_user_entry(user_id: str) -> dict | None:
+    """一次注册表读，同时拿 entry（含 token_hash）——鉴权路径专用。"""
+    user_id = validate_user_id(user_id)
+    with _REGISTRY_LOCK:
+        reg = _read_registry_unlocked()
+        return reg.get(user_id)
+
+
+def user_hashed_token(user_id: str) -> str:
+    """取某用户注册表里的 token 哈希（不存在返回空）。"""
+    entry = _get_user_entry(user_id)
     return str(entry.get("token_hash", "")) if entry else ""
+
+
+def authenticate(user_id: str, token: str) -> User:
+    """登录校验：user_id + 明文 token，比对注册表哈希（常量时间）。
+
+    成功返回该用户（不含明文 token）；失败抛 ValueError。
+    单次注册表读完成（旧版 get_user + user_hashed_token 各读一次）。
+    """
+    entry = _get_user_entry(user_id)
+    if entry is None:
+        # 不存在也做一次哈希比对，避免"用户不存在/密码错误"可区分
+        secrets.compare_digest(hash_token(token), hash_token(token))
+        raise ValueError("无效的 token")
+    want = hash_token(token)
+    stored = str(entry.get("token_hash", ""))
+    if not stored or not secrets.compare_digest(want, stored):
+        raise ValueError("无效的 token")
+    return _user_from_entry(user_id, entry)
 
 
 def authenticate_staff_token(token: str) -> User | None:
     """站长 token 批量校验：一次注册表读，对全部 is_staff 用户比对哈希。
 
-    旧版 _staff_auth 每请求 list_users（逐个 get_user 各读一次注册表）再
-    逐个 user_hashed_token（又各读一次）= O(2N+1) 次文件 IO；管理端点
-    多了以后这是白付的。比对仍走常量时间 secrets.compare_digest。
+    比对仍走常量时间 secrets.compare_digest（旧版循环内逐个
+    user_hashed_token/get_user 又各读一次注册表 = O(2N) 次文件 IO）。
     """
     if not token:
         return None
     want = hash_token(token)
     with _REGISTRY_LOCK:
         reg = _read_registry_unlocked()
-        staff_ids = [uid for uid, e in reg.items() if e.get("is_staff")]
-    for uid in staff_ids:
-        stored = user_hashed_token(uid)
+        staff = [(uid, e) for uid, e in reg.items() if e.get("is_staff")]
+    for uid, entry in staff:
+        stored = str(entry.get("token_hash", ""))
         if stored and secrets.compare_digest(want, stored):
-            return get_user(uid)
+            return _user_from_entry(uid, entry)
     return None
 
 
-def reset_user_token(user_id: str, *, is_staff: bool | None = None) -> str:
-    """重置某用户 token（返回全新明文，仅此次可见）。可顺带改 is_staff。"""
+MIN_CUSTOM_TOKEN_LEN = 12   # 自定义 token 下限（控制台设密码用；随机 token 43 位不受影响）
+
+# 弱口令黑名单片段：红队实测 12 位纯弱组合（admin12345678）能过长度检查。
+# ASCII 片段要求边界（"Badminton" 不含独立的 "admin"，不误杀）
+_BANNED_TOKEN_SUBSTRINGS = ("admin", "password", "passwd", "123456", "111111",
+                            "000000", "qwerty", "abc123")
+_BANNED_ASCII_RE = re.compile(
+    r"(^|[^a-z])(" + "|".join(_BANNED_TOKEN_SUBSTRINGS) + r")",
+    re.IGNORECASE,
+)
+# 纯数字串单独拦（生日/手机号形状，两类字符检查的前置）
+_PURE_DIGITS_RE = re.compile(r"^\d+$")
+
+
+def assert_acceptable_custom_token(plain: str) -> None:
+    """自定义 token 的熵检查：长度 + 禁用弱口令片段 + 至少两类字符。
+
+    随机生成的 token 不走此检查（43 位 base64url 天然满足）。
+    """
+    if not isinstance(plain, str) or len(plain) < MIN_CUSTOM_TOKEN_LEN:
+        raise ValueError(f"自定义 token 至少 {MIN_CUSTOM_TOKEN_LEN} 位（防弱口令批量碰撞）")
+    low = plain.lower()
+    if any(b in low for b in _BANNED_TOKEN_SUBSTRINGS if not b.isascii()) \
+            or _BANNED_ASCII_RE.search(low):
+        raise ValueError("密码含常见弱口令片段（admin/密码/连续数字），请换一个")
+    if _PURE_DIGITS_RE.match(low):
+        raise ValueError("纯数字密码太弱（生日/手机号形状），请混入字母")
+    classes = sum(bool(re.search(p, plain)) for p in
+                  (r"[a-z]", r"[A-Z]", r"[0-9]", r"[^a-zA-Z0-9]"))
+    if classes < 2:
+        raise ValueError("密码至少混用两类字符（大写/小写/数字/符号）")
+
+
+def reset_user_token(user_id: str, *, is_staff: bool | None = None,
+                     token: str | None = None) -> str:
+    """重置某用户 token（返回全新明文，仅此次可见）。可顺带改 is_staff。
+
+    token 传自定义明文（≥12 位、过熵检查）时用它作新 token——控制台给账号
+    设密码用；弱口令在这里统一拦掉，不依赖调用方自觉。
+    """
     user_id = validate_user_id(user_id)
-    plain = _make_token()
+    plain = token if token is not None else _make_token()
+    if token is not None:
+        assert_acceptable_custom_token(plain)
     with _REGISTRY_LOCK:
         reg = _read_registry_unlocked()
         if user_id not in reg:
@@ -282,12 +354,10 @@ def ensure_user(user_id: str, display_name: str = "") -> User:
 
 
 def list_users() -> list[User]:
+    """全部用户，一次注册表读构建（旧版逐个 get_user = N 次读）。"""
     with _REGISTRY_LOCK:
         reg = _read_registry_unlocked()
-    return [
-        get_user(uid)
-        for uid in sorted(reg)
-    ]
+    return [_user_from_entry(uid, entry) for uid, entry in sorted(reg.items())]
 
 
 def delete_user(user_id: str, *, remove_data: bool = False) -> None:
@@ -296,23 +366,14 @@ def delete_user(user_id: str, *, remove_data: bool = False) -> None:
     "删数据"必须删干净：沙箱之外，PG 里的会话/消息/事件/用量也一并清
     （conversations.purge_user_data）——否则同 user_id 重建后新用户直接
     看到前任全部记录。PG 清理失败不吞：宁可删除失败重试，不可谎报已删。
+
+    顺序约束：**先清 PG/沙箱，最后才删注册表**。旧版先删注册表——PG 清理
+    一旦失败，用户已不存在、重试直接 UserNotFoundError，数据永远删不掉。
+    现在失败时用户仍在注册表里，重试可达。
     """
     user_id = validate_user_id(user_id)
-    with _REGISTRY_LOCK:
-        reg = _read_registry_unlocked()
-        if user_id not in reg:
-            raise UserNotFoundError(f"用户 {user_id} 不存在")
-        home = Path(reg[user_id]["home"]).expanduser()
-        # 防御性校验：注册表里的 home 若被篡改指向沙箱外，拒绝递归删除，
-        # 只允许删除 OMNISCIENT_ROOT/users/<user_id> 这个标准位置
-        expected = (OMNISCIENT_ROOT / "users" / user_id).resolve()
-        try:
-            home_ok = home.resolve() == expected
-        except OSError:
-            home_ok = False
-        del reg[user_id]
-        _write_registry_unlocked(reg)
-    if remove_data:
+
+    def _purge_external(home: Path, home_ok: bool) -> None:
         if (os.environ.get("DATABASE_URL") or "").strip():
             import conversations  # 延迟导入避免循环（conversations 引用本模块）
 
@@ -334,6 +395,34 @@ def delete_user(user_id: str, *, remove_data: bool = False) -> None:
                 home.rmdir()
             except OSError:
                 pass
+
+    with _REGISTRY_LOCK:
+        reg = _read_registry_unlocked()
+        if user_id not in reg:
+            raise UserNotFoundError(f"用户 {user_id} 不存在")
+        entry = reg[user_id]
+        home = Path(entry["home"]).expanduser()
+        # 身份快照：阶段 3 删除前比对，防两阶段之间同名 user_id 被并发重建后
+        # 误删**新用户**的注册表条目/清掉新用户的数据
+        identity = (entry.get("created_at"), entry.get("token_hash"))
+        # 防御性校验：注册表里的 home 若被篡改指向沙箱外，拒绝递归删除，
+        # 只允许删除 OMNISCIENT_ROOT/users/<user_id> 这个标准位置
+        expected = (OMNISCIENT_ROOT / "users" / user_id).resolve()
+        try:
+            home_ok = home.resolve() == expected
+        except OSError:
+            home_ok = False
+
+    if remove_data:
+        _purge_external(home, home_ok)  # PG/沙箱清干净之前，注册表条目保持可重试
+
+    with _REGISTRY_LOCK:
+        reg = _read_registry_unlocked()
+        cur = reg.get(user_id)
+        if cur is not None and (cur.get("created_at"), cur.get("token_hash")) == identity:
+            del reg[user_id]
+            _write_registry_unlocked(reg)
+        # 身份不一致 = 并发期间被删除并重建过：新用户的条目，不动它
 
 
 def _remove_tree(path: Path) -> None:
@@ -446,6 +535,44 @@ def tail_lines(path: Path, *, max_lines: int = 500, max_bytes: int = 262144) -> 
 
 # ---------- 会话日志（自主进化的原始输入）----------
 
+CHAT_LOG_MAX_BYTES = 5 * 1024 * 1024   # chat.jsonl 轮转阈值
+CHAT_LOG_KEEP_LINES = 4000             # 轮转后保留的尾部行数
+
+
+def _rotate_chat_log(path: Path, watermark_path: Path) -> None:
+    """chat.jsonl 超 5MB 轮转只留尾部 CHAT_LOG_KEEP_LINES 行。
+
+    evolution 的水位线按物理行号对齐，轮转删掉前段行后必须同步扣减，
+    否则水位线悬在新文件之外，新消息全部被误判"已处理"（静默丢提炼）。
+    本函数持 user_lock 调用（与 append/evolution 读写同一把锁串行）。
+    与 evolution 的 _watermark 读写格式一致：纯整数字符串。
+    """
+    lines = tail_lines(path, max_lines=CHAT_LOG_KEEP_LINES, max_bytes=CHAT_LOG_MAX_BYTES)
+    if not lines:
+        return
+    old_total = 0
+    try:
+        with path.open("rb") as fh:
+            old_total = sum(1 for _ in fh)
+    except OSError:
+        return
+    removed = old_total - len(lines)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+    if removed > 0 and watermark_path.exists():
+        try:
+            wm = int(watermark_path.read_text(encoding="utf-8").strip() or "0")
+        except (OSError, ValueError):
+            wm = 0
+        if wm > 0:
+            # 无论 wm 是否落在被删段内都要写：wm <= removed 时新值是 0，
+            # 不写会保留旧值（悬在新文件之外）→ 新文件前 wm 行被误判"已处理"
+            wm_tmp = watermark_path.with_name(f"{watermark_path.name}.{os.getpid()}.tmp")
+            wm_tmp.write_text(str(max(0, wm - removed)), encoding="utf-8")
+            os.replace(wm_tmp, watermark_path)
+
+
 def append_session_log(user: User, role: str, content: str) -> None:
     """追加一条 JSONL 会话记录到用户沙箱 sessions/chat.jsonl。"""
     if role not in ("user", "assistant"):
@@ -456,10 +583,18 @@ def append_session_log(user: User, role: str, content: str) -> None:
         "content": content,
     }
     path = user.home / "sessions" / "chat.jsonl"
+    watermark_path = user.home / WATERMARK_FILE
     with user_lock(user):
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+        # 轮转：outbox/游戏日志/conversation_history 都有轮转，唯独这份
+        # evolution 全量读的日志曾无限增长（内存/CPU 随历史线性涨）
+        try:
+            if path.stat().st_size > CHAT_LOG_MAX_BYTES:
+                _rotate_chat_log(path, watermark_path)
+        except OSError:
+            pass
 
 
 def read_session_log(user: User, *, tail: int | None = None) -> list[dict]:

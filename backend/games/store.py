@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime
+import threading
 from pathlib import Path
 from typing import Any
+
+from config import now_local
 
 GAMES_DIR = "games"
 
@@ -50,7 +52,7 @@ def append_event(user_home: Path, game: str, type_: str, data: dict | None = Non
     game, type_, data = validate(game, type_, data)
     record = {
         **data,
-        "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "ts": now_local().isoformat(timespec="seconds"),
         "type": type_,
     }
     path = user_home / GAMES_DIR / f"{game}.jsonl"
@@ -61,19 +63,21 @@ def append_event(user_home: Path, game: str, type_: str, data: dict | None = Non
     # 超 2MB 原子重写只留尾部 2000 行——分析只看近期行为，历史足够。
     try:
         if path.stat().st_size > 2 * 1024 * 1024:
-            _rotate(path)
+            rotate_log(path, max_lines=2000, max_bytes=2 * 1024 * 1024)
     except OSError:
         pass
     return record
 
 
-def _rotate(path: Path) -> None:
+def rotate_log(path: Path, *, max_lines: int = 2000, max_bytes: int = 2 * 1024 * 1024) -> None:
+    """jsonl 尾部轮转（store 与 rps 共用）。临时名含线程 id：
+    同进程两个并发写同时触发轮转时，pid-only 临时名会交错截断。"""
     from users import tail_lines
 
-    lines = tail_lines(path, max_lines=2000, max_bytes=2 * 1024 * 1024)
+    lines = tail_lines(path, max_lines=max_lines, max_bytes=max_bytes)
     if not lines:
         return
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
     os.replace(tmp, path)
 

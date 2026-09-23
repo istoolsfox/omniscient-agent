@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ohmo · 站长控制台</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='4' y='4' width='10' height='10' rx='2' fill='%232e7cf6'/%3E%3Crect x='18' y='4' width='10' height='10' rx='2' fill='%238b5cf6'/%3E%3Crect x='4' y='18' width='10' height='10' rx='2' fill='%238b5cf6'/%3E%3Crect x='18' y='18' width='10' height='10' rx='2' fill='%232e7cf6'/%3E%3C/svg%3E">
+<style>
+/* 与 index.html 同一设计语言（深空底 + 蓝紫渐变 + 玻璃面板），控制台取向更"密"更"工具" */
+:root {
+  --bg: #0d0f13; --panel: rgba(21, 25, 32, .78); --panel-solid: #161a21;
+  --panel-in: rgba(255, 255, 255, .045); --line: rgba(255, 255, 255, .085);
+  --text: #e9edf4; --text-2: #9aa6b5; --text-3: #6b7684;
+  --acc-a: #2e7cf6; --acc-b: #8b5cf6; --acc-soft: rgba(122, 118, 248, .16);
+  --danger: #f47174; --ok: #43c78d; --warn: #e8b34b;
+  --r-lg: 16px; --r-md: 12px;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  background: radial-gradient(1100px 520px at 80% -12%, rgba(102, 82, 242, .12), transparent 62%),
+              radial-gradient(900px 480px at 8% 110%, rgba(46, 124, 246, .08), transparent 60%), var(--bg);
+  color: var(--text);
+  font: 14px/1.62 system-ui, -apple-system, "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", sans-serif;
+}
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+input, select { font: inherit; }
+:focus-visible { outline: 2px solid var(--acc-b); outline-offset: 2px; border-radius: 6px; }
+
+/* ---------- 登录门 ---------- */
+#loginGate {
+  position: fixed; inset: 0; display: grid; place-items: center; z-index: 50;
+  background: radial-gradient(900px 500px at 70% -10%, rgba(102, 82, 242, .16), transparent 60%), var(--bg);
+}
+.gate-card {
+  width: min(380px, calc(100vw - 40px)); padding: 34px 32px 30px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-lg);
+  backdrop-filter: blur(18px); box-shadow: 0 24px 60px -24px rgba(0, 0, 0, .6);
+  text-align: center;
+}
+.gate-logo {
+  width: 54px; height: 54px; margin: 0 auto 14px; border-radius: 16px;
+  background: linear-gradient(135deg, var(--acc-a), var(--acc-b));
+  display: grid; place-items: center; font-size: 24px; color: #fff; font-weight: 700;
+}
+.gate-card h1 { font-size: 19px; margin-bottom: 4px; }
+.gate-card .sub { color: var(--text-3); font-size: 12.5px; margin-bottom: 22px; }
+.gate-card input {
+  width: 100%; padding: 11px 14px; margin-bottom: 12px; border-radius: 10px;
+  background: var(--panel-in); border: 1px solid var(--line); color: var(--text);
+}
+.gate-card input::placeholder { color: var(--text-3); }
+.gate-btn {
+  width: 100%; padding: 12px; border-radius: 10px; margin-top: 4px;
+  background: linear-gradient(135deg, var(--acc-a), var(--acc-b)); color: #fff; font-weight: 600;
+}
+.gate-btn:disabled { opacity: .55; cursor: wait; }
+.gate-err { color: var(--danger); font-size: 12.5px; min-height: 18px; margin-top: 10px; }
+
+/* ---------- 主布局 ---------- */
+#app { display: none; min-height: 100%; }
+.topbar {
+  position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 12px;
+  padding: 12px 22px; background: rgba(13, 15, 19, .82); backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--line);
+}
+.topbar .logo { width: 28px; height: 28px; border-radius: 8px; background: linear-gradient(135deg, var(--acc-a), var(--acc-b)); display: grid; place-items: center; font-size: 13px; color: #fff; font-weight: 700; }
+.topbar b { font-size: 15px; }
+.topbar .who { color: var(--text-3); font-size: 12.5px; margin-left: auto; }
+.topbar button.out { color: var(--text-2); padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line); font-size: 13px; }
+.topbar button.out:hover { color: var(--danger); border-color: rgba(244, 113, 116, .4); }
+
+.tabs { display: flex; gap: 4px; padding: 14px 22px 0; flex-wrap: wrap; }
+.tabs button {
+  padding: 9px 18px; border-radius: 10px 10px 0 0; color: var(--text-2); font-size: 13.5px;
+  border: 1px solid transparent; border-bottom: none;
+}
+.tabs button.active { color: var(--text); background: var(--panel); border-color: var(--line); }
+.wrap { padding: 0 22px 40px; }
+.view { background: var(--panel); border: 1px solid var(--line); border-radius: 0 var(--r-lg) var(--r-lg) var(--r-lg); padding: 22px; backdrop-filter: blur(12px); }
+.view[hidden] { display: none; }
+h2.vt { font-size: 16px; margin-bottom: 2px; }
+p.vs { color: var(--text-3); font-size: 12.5px; margin-bottom: 18px; }
+
+/* 卡片与表格 */
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 20px; }
+.card { background: var(--panel-in); border: 1px solid var(--line); border-radius: var(--r-md); padding: 14px 16px; }
+.card .v { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.card .v small { font-size: 12px; font-weight: 400; color: var(--text-3); }
+.card .l { color: var(--text-3); font-size: 12px; margin-top: 2px; }
+.sec-t { font-size: 13px; color: var(--text-2); margin: 18px 0 8px; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th { text-align: left; color: var(--text-3); font-weight: 500; font-size: 12px; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+td { padding: 9px 10px; border-bottom: 1px solid rgba(255, 255, 255, .04); vertical-align: middle; }
+tr:last-child td { border-bottom: none; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+tr.click { cursor: pointer; }
+tr.click:hover td { background: rgba(255, 255, 255, .028); }
+.mut { color: var(--text-3); }
+.tag { display: inline-block; padding: 1px 8px; border-radius: 20px; font-size: 11px; border: 1px solid var(--line); color: var(--text-2); }
+.tag.staff { color: #c7b8ff; border-color: rgba(139, 92, 246, .45); background: rgba(139, 92, 246, .12); }
+.tag.on { color: var(--ok); border-color: rgba(67, 199, 141, .4); }
+.tag.off { color: var(--text-3); }
+
+/* 柱状图（纯 CSS） */
+.bars { display: flex; align-items: flex-end; gap: 3px; height: 84px; padding: 4px 0 0; }
+.bars .b { flex: 1; min-height: 2px; border-radius: 3px 3px 0 0; background: linear-gradient(180deg, var(--acc-b), var(--acc-a)); opacity: .8; }
+.bars .b.zero { opacity: .12; min-height: 2px; }
+.axis { display: flex; justify-content: space-between; color: var(--text-3); font-size: 11px; margin-top: 4px; }
+
+/* 表单 */
+.form-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 8px; }
+.form-row label { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--text-2); }
+.form-row input[type=text], .form-row input[type=password], .form-row select {
+  padding: 9px 12px; border-radius: 9px; background: var(--panel-in);
+  border: 1px solid var(--line); color: var(--text); min-width: 150px;
+}
+.form-row input::placeholder { color: var(--text-3); }
+.btn {
+  padding: 9px 16px; border-radius: 9px; font-size: 13px; font-weight: 600;
+  background: linear-gradient(135deg, var(--acc-a), var(--acc-b)); color: #fff;
+}
+.btn.ghost { background: none; border: 1px solid var(--line); color: var(--text-2); font-weight: 500; }
+.btn.ghost:hover { color: var(--text); }
+.btn.danger { background: none; border: 1px solid rgba(244, 113, 116, .45); color: var(--danger); font-weight: 500; }
+.btn.danger:hover { background: rgba(244, 113, 116, .1); }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+.act { padding: 5px 11px; border-radius: 8px; border: 1px solid var(--line); color: var(--text-2); font-size: 12.5px; white-space: nowrap; }
+.act:hover { color: var(--text); }
+.act.danger:hover { color: var(--danger); border-color: rgba(244, 113, 116, .45); }
+
+/* Key 结果弹层（一次性明文） */
+#keyReveal[hidden] { display: none; }
+#keyReveal {
+  position: fixed; inset: 0; z-index: 60; display: grid; place-items: center;
+  background: rgba(8, 10, 14, .72); backdrop-filter: blur(6px);
+}
+.kr-card { width: min(460px, calc(100vw - 40px)); padding: 26px 26px 22px; background: var(--panel-solid); border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: 0 24px 70px -20px rgba(0, 0, 0, .7); }
+.kr-card h3 { font-size: 15px; margin-bottom: 6px; }
+.kr-card .warn { color: var(--warn); font-size: 12.5px; margin-bottom: 14px; }
+.kr-code {
+  font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: #cfe0ff;
+  background: var(--panel-in); border: 1px solid var(--line); border-radius: 10px;
+  padding: 12px 14px; word-break: break-all; margin-bottom: 14px; user-select: all;
+}
+.kr-card .row { display: flex; gap: 10px; justify-content: flex-end; }
+
+#toast {
+  position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%) translateY(20px);
+  background: var(--panel-solid); border: 1px solid var(--line); color: var(--text);
+  padding: 10px 18px; border-radius: 12px; font-size: 13px; opacity: 0; pointer-events: none;
+  transition: all .25s ease; z-index: 70; box-shadow: 0 14px 40px -12px rgba(0, 0, 0, .6);
+}
+#toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+.empty-note { color: var(--text-3); font-size: 13px; padding: 18px 4px; }
+input.bad { border-color: rgba(244, 113, 116, .6) !important; }
+@media (max-width: 640px) {
+  .wrap { padding: 0 12px 30px; }
+  .tabs { padding: 10px 12px 0; }
+  .view { padding: 16px 14px; }
+  .topbar { padding: 10px 14px; }
+}
+</style>
+</head>
+<body>
+
+<!-- 登录门：只有站长账号能过（后端 /v1/auth/login 校验 + is_staff 判定） -->
+<div id="loginGate">
+  <div class="gate-card">
+    <div class="gate-logo">Ω</div>
+    <h1>ohmo 站长控制台</h1>
+    <div class="sub">仅限站长账号 · 会话结束即登出</div>
+    <form id="gateForm">
+      <input id="gUser" type="text" placeholder="站长账号" autocomplete="username" required>
+      <input id="gPass" type="password" placeholder="密码" autocomplete="current-password" required>
+      <button class="gate-btn" id="gBtn" type="submit">进入控制台</button>
+      <div class="gate-err" id="gErr"></div>
+    </form>
+  </div>
+</div>
+
+<div id="app">
+  <div class="topbar">
+    <div class="logo">Ω</div><b>站长控制台</b>
+    <span class="who" id="whoAmI"></span>
+    <button class="out" id="outBtn">退出</button>
+  </div>
+  <div class="tabs">
+    <button data-tab="usage" class="active">用量监控</button>
+    <button data-tab="users">账号管理</button>
+    <button data-tab="keys">API Key</button>
+  </div>
+  <div class="wrap">
+    <section class="view" id="v-usage"></section>
+    <section class="view" id="v-users" hidden></section>
+    <section class="view" id="v-keys" hidden></section>
+  </div>
+</div>
+
+<!-- 新 Key 一次性展示层 -->
+<div id="keyReveal" hidden>
+  <div class="kr-card">
+    <h3 id="krTitle">新的访问密钥</h3>
+    <div class="warn">只显示这一次，关掉就找不回了（服务端只存哈希）。请立刻复制保存。</div>
+    <div class="kr-code" id="krCode"></div>
+    <div class="row">
+      <button class="btn ghost" id="krCopy">复制</button>
+      <button class="btn" id="krDone">我已保存</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+"use strict";
+/* ================= 登录门（sessionStorage：控制台敏感度高于聊天页，不落 localStorage） ================= */
+const GATE_KEY = "ohmo_admin_session";
+let SESSION = null;
+try { SESSION = JSON.parse(sessionStorage.getItem(GATE_KEY) || "null"); } catch { SESSION = null; }
+
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
+  (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function toast(msg, ok = true) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.style.borderColor = ok ? "rgba(67,199,141,.4)" : "rgba(244,113,116,.5)";
+  t.classList.add("show");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.remove("show"), 2600);
+}
+
+function headers() { return SESSION && SESSION.token ? { "Authorization": "Bearer " + SESSION.token } : {}; }
+
+async function jfetch(path, opts = {}) {
+  const r = await fetch(path, { ...opts, headers: { ...headers(), ...(opts.body ? { "Content-Type": "application/json" } : {}) } });
+  if (r.status === 401 || r.status === 403) { logout("登录已失效，请重新登录"); throw new Error("unauthorized"); }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.detail || ("HTTP " + r.status));
+  return d;
+}
+
+function logout(msg) {
+  sessionStorage.removeItem(GATE_KEY);
+  SESSION = null;
+  $("#app").style.display = "none";
+  $("#loginGate").style.display = "grid";
+  if (msg) $("#gErr").textContent = msg;
+  $("#gBtn").disabled = false;
+}
+
+$("#gateForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const username = $("#gUser").value.trim(), token = $("#gPass").value;
+  $("#gBtn").disabled = true; $("#gErr").textContent = "";
+  try {
+    const r = await fetch("/v1/auth/login", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, token })
+    });
+    const d = await r.json().catch(() => ({}));
+    if (r.status === 401 || r.status === 429) throw new Error(d.detail || "账号或密码不对");
+    if (!r.ok) throw new Error(d.detail || ("HTTP " + r.status));
+    if (!d.is_staff) throw new Error("这个账号不是站长，进不了控制台");
+    SESSION = { user_id: d.user_id, token };
+    sessionStorage.setItem(GATE_KEY, JSON.stringify(SESSION));
+    enterApp();
+  } catch (err) {
+    $("#gErr").textContent = err.message;
+  } finally {
+    $("#gBtn").disabled = false;
+  }
+});
+
+function enterApp() {
+  $("#loginGate").style.display = "none";
+  $("#app").style.display = "block";
+  $("#whoAmI").textContent = "站长 " + (SESSION.user_id || "");
+  renderUsage();
+  renderUsers();
+  renderKeys();
+}
+if (SESSION && SESSION.token) {
+  // 已有会话：先验证仍有效再进。限流 429 ≠ 失效——保留会话只提示稍后
+  fetch("/v1/auth/login", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: SESSION.user_id, token: SESSION.token }) })
+    .then(async r => {
+      if (r.ok) {
+        const d = await r.json();
+        if (d.is_staff) enterApp(); else logout();
+      } else if (r.status === 429) {
+        enterApp();
+        toast("登录验证被限流，稍后会自动恢复", false);
+      } else {
+        logout();
+      }
+    })
+    .catch(() => logout());
+}
+$("#outBtn").addEventListener("click", () => logout());
+
+/* ================= Tab 切换 ================= */
+document.querySelectorAll(".tabs button").forEach(b => b.addEventListener("click", () => {
+  document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("active", x === b));
+  ["usage", "users", "keys"].forEach(t => $("#v-" + t).hidden = t !== b.dataset.tab);
+}));
+
+/* ================= 用量监控 ================= */
+function bars(data, labelFmt) {
+  const max = Math.max(1, ...data.map(d => d.value));
+  return '<div class="bars">' + data.map(d =>
+    `<div class="b${d.value ? "" : " zero"}" style="height:${Math.max(2, Math.round(d.value / max * 100))}%" title="${esc(d.label)}：${d.value}"></div>`
+  ).join("") + "</div>" +
+  `<div class="axis"><span>${esc(labelFmt(data[0]?.label))}</span><span>${esc(labelFmt(data[data.length - 1]?.label))}</span></div>`;
+}
+
+async function renderUsage(days = 7) {
+  const host = $("#v-usage");
+  host.innerHTML = '<p class="empty-note">加载中…</p>';
+  try {
+    const [ov, users] = await Promise.all([
+      jfetch(`/v1/admin/usage/overview?days=${days}`),
+      jfetch(`/v1/admin/usage/users?days=${days}`)
+    ]);
+    const hour = Array.from({ length: 24 }, (_, i) =>
+      ({ label: i + "时", value: (ov.hourly || []).find(h => h.hour === i)?.calls || 0 }));
+    const trend = (ov.trend || []).map(t => ({ label: t.day, value: t.calls }));
+    host.innerHTML = `
+      <h2 class="vt">用量监控 · 近 ${days} 天</h2>
+      <p class="vs">所有 LLM 调用的 token 消耗、延迟与时段分布（主对话按次数计）</p>
+      <div class="cards">
+        <div class="card"><div class="v">${ov.calls}<small> 次</small></div><div class="l">总调用</div></div>
+        <div class="card"><div class="v">${(+ov.totalTokens).toLocaleString()}</div><div class="l">总 token</div></div>
+        <div class="card"><div class="v">${ov.activeUsers}</div><div class="l">活跃用户</div></div>
+        <div class="card"><div class="v">${ov.peakHourlyCalls}<small> /h</small></div><div class="l">单小时峰值</div></div>
+        <div class="card"><div class="v">${ov.avgLatencyMs}<small> ms</small></div><div class="l">平均延迟</div></div>
+      </div>
+      <div class="sec-t">每日调用量（${trend.length} 天）</div>
+      ${trend.length ? bars(trend, l => String(l ?? "")) : '<p class="empty-note">暂无数据</p>'}
+      <div class="sec-t">24 小时调用分布</div>
+      ${bars(hour, l => "0时")}
+      <div class="sec-t">按用户</div>
+      <table><thead><tr><th>用户</th><th class="num">调用</th><th class="num">token</th><th class="num">平均延迟</th><th>最近活跃</th></tr></thead>
+      <tbody>${users.length ? users.map(u => `
+        <tr><td>${esc(u.user_id)}${u.is_staff ? ' <span class="tag staff">站长</span>' : ""}</td>
+        <td class="num">${u.calls}</td><td class="num">${(+u.tokens).toLocaleString()}</td>
+        <td class="num">${u.avgLatencyMs}ms</td>
+        <td class="mut">${u.lastSeen ? new Date(u.lastSeen).toLocaleString("zh-CN") : "—"}</td></tr>`).join("")
+        : '<tr><td colspan="5" class="empty-note">暂无用量</td></tr>'}</tbody></table>`;
+  } catch (e) {
+    host.innerHTML = `<p class="empty-note">加载失败：${esc(e.message)}（若提示统计未启用，需在服务器配置 DATABASE_URL）</p>`;
+  }
+}
+
+/* ================= 账号数据共享加载（两个 Tab 共用一份 /v1/users，3s 缓存） ================= */
+let _usersCache = { at: 0, data: null };
+async function loadUsers(force = false) {
+  if (!force && _usersCache.data && Date.now() - _usersCache.at < 3000) return _usersCache.data;
+  _usersCache.data = await jfetch("/v1/users");
+  _usersCache.at = Date.now();
+  return _usersCache.data;
+}
+
+/* ================= 账号管理 ================= */
+let USERS = [];
+
+async function renderUsers() {
+  const host = $("#v-users");
+  host.innerHTML = '<p class="empty-note">加载中…</p>';
+  try {
+    USERS = await loadUsers(true);
+    host.innerHTML = `
+      <h2 class="vt">账号管理</h2>
+      <p class="vs">邀请制账号：创建后把密钥发给对方。删除账号会立即吊销其密钥（可选连数据一起删）</p>
+      <form id="createForm">
+        <div class="form-row">
+          <label>账号 ID<input type="text" id="cId" placeholder="小写字母/数字/_/-" maxlength="64" required></label>
+          <label>显示名<input type="text" id="cName" placeholder="可选" maxlength="64"></label>
+          <label>初始密码<input type="password" id="cToken" placeholder="留空则随机生成" maxlength="128" autocomplete="new-password"></label>
+          <label>站长
+            <select id="cStaff"><option value="no">普通账号</option><option value="yes">站长（能进控制台）</option></select>
+          </label>
+          <button class="btn" type="submit">创建账号</button>
+        </div>
+      </form>
+      <div class="sec-t">全部账号（${USERS.length}）</div>
+      <table><thead><tr><th>账号</th><th>显示名</th><th>身份</th><th>密钥</th><th>创建时间</th><th style="text-align:right">操作</th></tr></thead>
+      <tbody>${USERS.map(u => `
+        <tr><td>${esc(u.user_id)}</td><td>${esc(u.display_name)}</td>
+        <td>${u.is_staff ? '<span class="tag staff">站长</span>' : '<span class="tag">普通</span>'}</td>
+        <td>${u.has_token ? '<span class="tag on">有效</span>' : '<span class="tag off">无</span>'}</td>
+        <td class="mut">${u.created_at ? new Date(u.created_at).toLocaleString("zh-CN") : "—"}</td>
+        <td style="text-align:right;white-space:nowrap">
+          <button class="act danger" data-del="${esc(u.user_id)}">删除</button>
+        </td></tr>`).join("")}</tbody></table>`;
+    $("#createForm").addEventListener("submit", onCreateUser);
+    host.querySelectorAll("[data-del]").forEach(b => b.addEventListener("click", () => onDeleteUser(b.dataset.del)));
+  } catch (e) {
+    host.innerHTML = `<p class="empty-note">加载失败：${esc(e.message)}</p>`;
+  }
+}
+
+async function onCreateUser(e) {
+  e.preventDefault();
+  const idEl = $("#cId"), tokEl = $("#cToken");
+  const body = {
+    user_id: idEl.value.trim(),
+    display_name: $("#cName").value.trim(),
+    is_staff: $("#cStaff").value === "yes"
+  };
+  const t = tokEl.value.trim();
+  if (t) body.auth_token = t;
+  if (t && t.length < 12) { tokEl.classList.add("bad"); toast("自定义密码至少 12 位", false); return; }
+  tokEl.classList.remove("bad");
+  try {
+    const d = await jfetch("/v1/users", { method: "POST", body: JSON.stringify(body) });
+    revealKey(`${d.user_id} 的初始密钥`, d.token);
+    toast(`账号 ${d.user_id} 已创建`);
+    e.target.reset();
+    renderUsers(); renderKeys();
+  } catch (err) { toast(err.message, false); }
+}
+
+async function onDeleteUser(uid) {
+  const withData = confirm(`删除账号 ${uid}？\n\n确定=连聊天记录/记忆数据一起删（不可恢复）\n取消=只删账号保留数据\n（两个选择都会删除，点浏览器关闭按钮才是不删）`);
+  let removeData = false, confirmed = false;
+  if (withData) { removeData = confirm(`再确认一次：连 ${uid} 的全部数据（会话/记忆/情绪）一起物理删除？`); confirmed = true; }
+  else { confirmed = confirm(`只删账号 ${uid}、保留其数据？`); }
+  if (!confirmed) return;
+  try {
+    await jfetch(`/v1/users/${encodeURIComponent(uid)}?remove_data=${removeData}`, { method: "DELETE" });
+    toast(`已删除 ${uid}${removeData ? "（含数据）" : "（数据保留）"}`);
+    renderUsers(); renderKeys();
+  } catch (e) { toast(e.message, false); }
+}
+
+/* ================= API Key 管理 ================= */
+async function renderKeys() {
+  const host = $("#v-keys");
+  host.innerHTML = '<p class="empty-note">加载中…</p>';
+  try {
+    USERS = await loadUsers();
+    host.innerHTML = `
+      <h2 class="vt">API Key 管理</h2>
+      <p class="vs">每个账号一把 Key（= 登录密码，也用于 API Bearer 鉴权）。重置后旧 Key 立即作废，新 Key 只显示一次</p>
+      <table><thead><tr><th>账号</th><th>身份</th><th style="width:240px">操作</th></tr></thead><tbody>
+      ${USERS.map(u => `
+        <tr><td>${esc(u.user_id)}</td>
+        <td>${u.is_staff ? '<span class="tag staff">站长</span>' : '<span class="tag">普通</span>'}</td>
+        <td>
+          <button class="act" data-rand="${esc(u.user_id)}">重置为随机 Key</button>
+          <button class="act" data-set="${esc(u.user_id)}">设自定义密码</button>
+        </td></tr>`).join("")}
+      </tbody></table>
+      <p class="empty-note" style="margin-top:14px">Key 采用单向哈希存储，控制台无法找回旧值——忘了就重置一把新的。</p>`;
+    host.querySelectorAll("[data-rand]").forEach(b => b.addEventListener("click", async () => {
+      if (!confirm(`给 ${b.dataset.rand} 生成新随机 Key？旧 Key 立即作废（对方会掉线）。`)) return;
+      try {
+        const d = await jfetch(`/v1/users/${encodeURIComponent(b.dataset.rand)}/token`,
+          { method: "POST", body: JSON.stringify({}) });
+        revealKey(`${d.user_id} 的新 Key`, d.token);
+      } catch (e) { toast(e.message, false); }
+    }));
+    host.querySelectorAll("[data-set]").forEach(b => b.addEventListener("click", async () => {
+      const uid = b.dataset.set;
+      const t = prompt(`给 ${uid} 设置新密码（至少 12 位，旧 Key 立即作废）：`);
+      if (t === null) return;
+      if (t.trim().length < 12) { toast("密码至少 12 位", false); return; }
+      try {
+        const d = await jfetch(`/v1/users/${encodeURIComponent(uid)}/token`,
+          { method: "POST", body: JSON.stringify({ token: t.trim() }) });
+        revealKey(`${d.user_id} 的新密码`, d.token);
+      } catch (e) { toast(e.message, false); }
+    }));
+  } catch (e) {
+    host.innerHTML = `<p class="empty-note">加载失败：${esc(e.message)}</p>`;
+  }
+}
+
+/* ================= Key 一次性弹层 ================= */
+let lastKey = "";
+function revealKey(title, code) {
+  lastKey = code || "";
+  $("#krTitle").textContent = title;
+  $("#krCode").textContent = lastKey;
+  $("#keyReveal").hidden = false;
+}
+$("#krCopy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText(lastKey); toast("已复制到剪贴板"); }
+  catch { toast("复制失败，请手动选择文本", false); }
+});
+$("#krDone").addEventListener("click", () => { $("#keyReveal").hidden = true; lastKey = ""; });
+</script>
+</body>
+</html>

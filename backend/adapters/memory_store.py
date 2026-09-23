@@ -22,7 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from config import ensure_openharness_importable, ohmo_bin, openharness_src
+from config import ensure_openharness_importable, local_tz, openharness_root, openharness_src
 from core.ports import MemoryEntry, MemoryUnavailable
 
 if TYPE_CHECKING:
@@ -80,7 +80,9 @@ class OhmoWorkspaceMemoryStore:
             out.append(MemoryEntry(
                 title=p.stem,
                 content=text,
-                updated_at=datetime.fromtimestamp(stat.st_mtime).astimezone().isoformat(timespec="seconds"),
+                # 业务时区展示（服务器系统时区多为 UTC，面板时间不应偏 8 小时）
+                updated_at=datetime.fromtimestamp(
+                    stat.st_mtime, tz=local_tz()).isoformat(timespec="seconds"),
             ))
         out.sort(key=lambda e: e.updated_at, reverse=True)
         return out[:limit]
@@ -173,16 +175,7 @@ def _load_ohmo_add_entry() -> Any:
         import ohmo.memory  # noqa: F401
     except ImportError:
         src = openharness_src()
-        root = Path(src).parent if src else None
-        if root is None:
-            bin_path = Path(ohmo_bin())
-            try:
-                for parent in bin_path.resolve().parents:
-                    if (parent / "ohmo").is_dir():
-                        root = parent
-                        break
-            except OSError:
-                root = None
+        root = Path(src).parent if src else openharness_root()
         if root and str(root) not in sys.path:
             sys.path.insert(0, str(root))
     try:

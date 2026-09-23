@@ -1,0 +1,68 @@
+# ===== 敏感信息（绝不能提交）=====
+# 含真实 API key / 数据库密码。2026-09 起不再有"私有仓库特例"：
+# backend/.env 已 git rm --cached 出库（历史清洗见 deploy/README.md），
+# 服务器用自己独立的一份（sync.sh 本来就排除 .env 不回灌），本地文件保留在磁盘不入库。
+.env
+
+# ===== 第三方框架（OpenHarness 作为运行时依赖，按 docs/OHMO_SETUP.md 安装）=====
+OpenHarness/
+
+# ===== Python =====
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# ===== 虚拟环境 =====
+.venv/
+venv/
+env/
+
+# ===== IDE / 系统 =====
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# ===== 知识检索索引（派生产物，build_index.py 生成；服务器可现场重建词法索引）=====
+backend/knowledge/index/
+
+# ===== 日志 / 运行时状态 =====
+*.log
+backend/.health_state
+
+# ===== 工具缓存 =====
+.pytest_cache/
+.ruff_cache/
+
+# ===== ↑ 以上同步自 .gitignore（「从 .gitignore 同步」只重写以上部分）=====
+.git/
+.hg/
+.svn/
+node_modules/
+bower_components/
+jspm_packages/
+site-packages/
+coverage/
+htmlcov/
+lcov-report/
+cmakefiles/
+cmake-build-*/
+bazel-*/
+pods/
+deriveddata/
+storybook-static/
+playwright-report/
+test-results/
+allure-results/
+allure-report/
+cdk.out/
+*.dist-info/
+eggs/
+pip-wheel-metadata/
+wheels/
+# ----- ↑ 以上为 ZCode 默认排除规则（自定义规则请写在本行下方，不会被同步/恢复改动）-----
+# 自定义规则写在下方（本行提示可删除）

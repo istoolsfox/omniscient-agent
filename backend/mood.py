@@ -98,7 +98,9 @@ def state_lock(user_home: Path):
 
 def load(user_home: Path, *, now: datetime | None = None) -> MoodState:
     """读取并应用时间衰减。文件缺失/损坏返回中性状态。"""
-    now = now or datetime.now().astimezone()
+    from config import now_local
+
+    now = now or now_local()
     state = MoodState()
     try:
         data = json.loads(mood_path(user_home).read_text(encoding="utf-8"))
@@ -123,7 +125,9 @@ def load(user_home: Path, *, now: datetime | None = None) -> MoodState:
 
 
 def save(user_home: Path, state: MoodState, *, now: datetime | None = None) -> None:
-    now = now or datetime.now().astimezone()
+    from config import now_local
+
+    now = now or now_local()
     state.updated_at = state.updated_at or now.isoformat(timespec="seconds")
     path = mood_path(user_home)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -198,8 +202,16 @@ def parse_update(text: str, current: MoodState) -> MoodState:
 
 def update_async(user_home: Path, api_key: str, recent: list[str],
                  base_url: str | None = None, client: Any = None) -> None:
-    """后台线程更新情绪（LLM 调用失败静默保留旧状态）。"""
+    """后台线程更新情绪（LLM 调用失败静默保留旧状态）。
 
+    走 core.bgtasks 有上限派发：突发流量下不再线程每事件无界 spawn。"""
+    from core.bgtasks import spawn as spawn_bg
+
+    spawn_bg(_job_thread(user_home, api_key, recent, base_url, client), name="mood-update")
+
+
+def _job_thread(user_home: Path, api_key: str, recent: list[str],
+                base_url: str | None, client: Any):
     def _job() -> None:
         try:
             from config import getenv
@@ -240,4 +252,4 @@ def update_async(user_home: Path, api_key: str, recent: list[str],
         except Exception:
             pass  # 情绪更新是增强项，失败不影响对话
 
-    threading.Thread(target=_job, daemon=True).start()
+    return _job

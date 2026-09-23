@@ -19,8 +19,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
+
+from config import now_local
 
 GRID_DIGITS = 2  # 2 位小数 ≈ 1.1km
 
@@ -57,12 +59,14 @@ def reverse_label(grid: str, timeout: float = 4.0) -> str:
 def record(user_id: str, lat: float, lon: float, now: datetime | None = None) -> dict[str, Any]:
     """记录一次位置上报（每网格每小时去重），返回 {grid, label}。
 
+    时间用业务时区（now_local）：家/公司推断按"用户本地"的夜间/工作时段
+    语义分桶，服务器系统时区（多为 UTC）会让它整体偏 8 小时。
     反地理编码的外部 HTTP 调用放在数据库连接之外——旧版在持有连接池
     连接期间同步调 Nominatim（最长 4s），并发首报会耗尽 8 连接池。
     """
     from conversations import pool
 
-    now = now or datetime.now().astimezone()
+    now = now or now_local()
     grid = coarse_grid(lat, lon)
 
     # 1) 查缓存（短连接，即用即还）
@@ -71,14 +75,17 @@ def record(user_id: str, lat: float, lon: float, now: datetime | None = None) ->
     if row:
         label = row["label"]
     else:
-        # 2) 缓存未命中 → 连接外做外部 HTTP，再回库写入
+        # 2) 缓存未命中 → 连接外做外部 HTTP，再回库写入。
+        #    失败返回空串时**不写缓存**：一次网络抖动会被 ON CONFLICT 永久
+        #    固化成空地名，之后每次命中缓存都不再重试
         label = reverse_label(grid)
-        with pool().connection() as conn:
-            conn.execute(
-                """INSERT INTO location_labels (grid, label) VALUES (%s, %s)
-                   ON CONFLICT (grid) DO NOTHING""",
-                (grid, label),
-            )
+        if label:
+            with pool().connection() as conn:
+                conn.execute(
+                    """INSERT INTO location_labels (grid, label) VALUES (%s, %s)
+                       ON CONFLICT (grid) DO NOTHING""",
+                    (grid, label),
+                )
 
     # 3) 落事件
     with pool().connection() as conn:
@@ -92,16 +99,18 @@ def record(user_id: str, lat: float, lon: float, now: datetime | None = None) ->
 
 
 def hourly_grids(user_id: str, days: int = 21) -> list[dict[str, Any]]:
-    """最近 N 天的位置事件（推断用原始行）。"""
+    """最近 N 天的位置事件（推断用原始行）。窗口起点按业务时区日界算，
+    不用 SQL 的 CURRENT_DATE（那是 DB 会话时区，与 local_date 口径不一致）。"""
     from conversations import pool
 
+    cutoff = now_local().date() - timedelta(days=max(1, days))
     with pool().connection() as conn:
         rows = conn.execute(
             """SELECT grid, label, local_date, local_hour
                  FROM location_events
-                WHERE user_id=%s AND local_date >= CURRENT_DATE - %s
+                WHERE user_id=%s AND local_date >= %s
                 ORDER BY local_date DESC, local_hour DESC""",
-            (user_id, days),
+            (user_id, cutoff),
         ).fetchall()
     return rows
 

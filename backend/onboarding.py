@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -46,43 +47,53 @@ def _load_state(user_home: Path) -> dict[str, Any]:
 
 
 def _save_state(user_home: Path, state: dict[str, Any]) -> None:
-    _state_path(user_home).parent.mkdir(parents=True, exist_ok=True)
-    tmp = _state_path(user_home).with_name(".onboarding.json.tmp")
+    """原子写（唯一临时名防并发交错截断）。调用方（submit/skip）持沙箱锁，
+    整个 load→modify→save 串行化——锁不能放这里：与 _write_user_md_section
+    的 lock_home 嵌套会因 flock 同进程不同 fd 自锁死。"""
+    path = _state_path(user_home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, _state_path(user_home))
+    os.replace(tmp, path)
 
 
 def _write_user_md_section(user_home: Path, answers: dict[str, str]) -> None:
     """把答案写进 user.md 标记段落（幂等，整体替换）。
 
-    持沙箱锁：user.md 同时会被游戏画像同步（profile_sync）和 ohmo 运行时
-    读写，read-modify-write 必须互斥，否则整段更新会被并发写覆盖丢失。
+    调用方（submit）持沙箱锁：user.md 同时会被游戏画像同步（profile_sync）
+    和 ohmo 运行时读写，read-modify-write 必须互斥，否则整段更新会被并发
+    写覆盖丢失。（锁由 submit 统一持有，避免与 lock_home 嵌套自锁死。）
+    答案进系统提示词前先过 _suspicious_fact——与 memory_add / sediment /
+    evolution 同一道净化防线，注入措辞不落 user.md。
     """
     import re
 
-    from users import lock_home
+    from conversations import _suspicious_fact
+
+    clean = {k: v for k, v in answers.items() if not _suspicious_fact(f"用户{k}：{v}")}
 
     md_path = user_home / ".ohmo" / "user.md"
+    if not clean:
+        return  # 全部答案可疑：宁可不写印象，不写毒
     section = "\n".join(
         [START, SECTION_TITLE]
-        + [f"- {k}：{v}" for k, v in answers.items()]
+        + [f"- {k}：{v}" for k, v in clean.items()]
         + [END]
     )
     pattern = re.compile(re.escape(START) + r"[\s\S]*?" + re.escape(END))
-    with lock_home(user_home):
-        try:
-            base = md_path.read_text(encoding="utf-8")
-        except OSError:
-            base = ""
-        if pattern.search(base):
-            new = pattern.sub(section, base)
-        else:
-            stripped = base.rstrip("\n")
-            new = (stripped + "\n\n" if stripped else "") + section + "\n"
-        md_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = md_path.with_name(".user.md.tmp")
-        tmp.write_text(new, encoding="utf-8")
-        os.replace(tmp, md_path)
+    try:
+        base = md_path.read_text(encoding="utf-8")
+    except OSError:
+        base = ""
+    if pattern.search(base):
+        new = pattern.sub(section, base)
+    else:
+        stripped = base.rstrip("\n")
+        new = (stripped + "\n\n" if stripped else "") + section + "\n"
+    md_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = md_path.with_name(f".user.md.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text(new, encoding="utf-8")
+    os.replace(tmp, md_path)
 
 
 def _remember(user_id: str, answers: dict[str, str]) -> None:
@@ -115,31 +126,53 @@ def status(user_home: Path) -> dict[str, Any]:
 
 
 def submit(user_home: Path, user_id: str, answer: str) -> dict[str, Any]:
-    """提交当前题的答案并推进；最后一题提交后写入 user.md + 记忆层。"""
+    """提交当前题的答案并推进；最后一题提交后写入 user.md + 记忆层。
+
+    整个 load→modify→save 持沙箱锁（防并发双击丢答案/交错写）；
+    step 做与 status() 一致的钳制——旧版状态文件残留 step=5 且无 done
+    标记时 QUESTIONS[step] 直接 IndexError（负数还会回绕）。
+    """
+    from users import lock_home
+
     answer = (answer or "").strip()[:_MAX_ANSWER]
-    state = _load_state(user_home)
-    if state.get("done"):
-        return status(user_home)
-    step = min(int(state.get("step", 0)), len(QUESTIONS))
-    key, _, _ = QUESTIONS[step]
-    answers = dict(state.get("answers") or {})
-    if answer:
-        answers[key] = answer
-    state.update({"step": step + 1, "answers": answers})
-    if step + 1 >= len(QUESTIONS):
-        state["done"] = True
-        _save_state(user_home, state)
-        if answers:
-            _write_user_md_section(user_home, answers)
-            _remember(user_id, answers)
-    else:
-        _save_state(user_home, state)
+    with lock_home(user_home):
+        state = _load_state(user_home)
+        if state.get("done"):
+            return status(user_home)
+        step = _clamp_step(state)
+        key, _, _ = QUESTIONS[step]
+        answers = dict(state.get("answers") or {})
+        if answer:
+            answers[key] = answer
+        state.update({"step": step + 1, "answers": answers})
+        if step + 1 >= len(QUESTIONS):
+            state["done"] = True
+            _save_state(user_home, state)
+            if answers:
+                _write_user_md_section(user_home, answers)
+        else:
+            _save_state(user_home, state)
+    # 记忆层写入放锁外：remember_facts 有自己的存储与降级路径
+    if state.get("done") and answers:
+        _remember(user_id, answers)
     return status(user_home)
 
 
 def skip(user_home: Path) -> dict[str, Any]:
     """跳过引导：标记完成，不写入任何印象。"""
-    state = _load_state(user_home)
-    state["done"] = True
-    _save_state(user_home, state)
+    from users import lock_home
+
+    with lock_home(user_home):
+        state = _load_state(user_home)
+        state["done"] = True
+        _save_state(user_home, state)
     return status(user_home)
+
+
+def _clamp_step(state: dict[str, Any]) -> int:
+    """step 钳制到 [0, len(QUESTIONS))；越界视为已完成语义（由调用方 done 判断兜底）。"""
+    try:
+        step = int(state.get("step", 0))
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(step, len(QUESTIONS) - 1))

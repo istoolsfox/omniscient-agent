@@ -18,8 +18,6 @@ import os
 from datetime import datetime, timedelta
 from typing import Any
 
-WEEK_MS = 7 * 24 * 3600
-
 
 def _env_float(name: str, default: float) -> float:
     """坏配置回退默认值：模块导入期绝不能因环境变量炸掉。"""
@@ -135,7 +133,7 @@ STAGES = [
     ("初识", 0, 0.0),
     ("熟悉", 1, 0.6),
     ("亲密", 2, 1.1),
-    ("默契", 3, 1.6),
+    ("默契", 3, 1.45),
 ]
 
 
@@ -157,11 +155,13 @@ def relationship_stage(
         days = max(0.0, (now - first_seen).total_seconds() / 86400.0)
 
     # 亲密度分：消息数（日志）+ 双向互动（主动关怀）+ 相处时长
-    # 权重各自可超 1（不设死上限），长期深厚关系能突破"熟悉"到"默契"
+    # 可达性约束：三项封顶加权和必须 >「默契」阈值，否则最高阶段永远到不了
+    # （曾因上限和 1.556 < 阈值 1.6，长期重度用户被永久卡在"亲密"）。
+    # 封顶和 = 1.4*0.55 + 1.2*0.28 + 1.6*0.3 = 1.586 > 1.45，test_stage_reachable 钉住。
     intimacy = (
         min(total_messages / 250.0, 1.4) * 0.55
         + min(proactive_received / 12.0, 1.2) * 0.28
-        + min(days / MILESTONES_DAYS, 1.5) * 0.3
+        + min(days / MILESTONES_DAYS, 1.6) * 0.3
     )
 
     stage = STAGES[0]

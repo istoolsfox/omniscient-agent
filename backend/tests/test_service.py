@@ -102,21 +102,25 @@ class MultiUserServiceTestCase(unittest.TestCase):
         self.assertEqual(len(capped), mu.MAX_PENDING)
         self.assertEqual(capped[0], 5)
 
-    def test_rate_limiter_raises_after_burst(self) -> None:
-        """聊天限流：超过窗口上限后抛 RateLimitedError（HTTP 层映射 429）。"""
-        from core.ratelimit import SlidingWindowRateLimiter
-        from multi_user import MultiUserChatService, RateLimitedError
+    def test_conv_key_to_none_resets_context(self) -> None:
+        """回归：会话键变成 None（PG 降级）必须清空上一会话的决策上下文——
+        旧版只在 conv_key 非空方向重置，降级后的裸调用带着上一会话内容
+        （跨会话串味的降级残余路径）。"""
+        from multi_user import MultiUserChatService
 
-        limiter = SlidingWindowRateLimiter(2, 60.0)
-        svc = MultiUserChatService(api_key="sk-test", rate_limiter=limiter)
-        alice = users.create_user("alice-ratelimit")
-        self.assertTrue(svc.chat(alice, "一")["ok"])
-        self.assertTrue(svc.chat(alice, "二")["ok"])
-        with self.assertRaises(RateLimitedError):
-            svc.chat(alice, "三")
-        # 别的用户不受影响（按 user_id 隔离）
-        bob = users.create_user("bob-ratelimit")
-        self.assertTrue(svc.chat(bob, "一")["ok"])
+        svc = MultiUserChatService(api_key="sk-test")
+        alice = users.create_user("alice-degrade")
+        # 会话 A：积累 recent（user + assistant 各一条）
+        self.assertTrue(svc.chat(alice, "会话A的第一句", conv_key="conv-a")["ok"])
+        # PG 抖动 → conv_key=None：同一用户降级裸调用，recent 必须被清空
+        self.assertTrue(svc.chat(alice, "降级后的裸调用")["ok"])
+        with svc._session("alice-degrade") as sess:
+            # 只含裸调用这一轮（旧版不清空会留下会话 A 的 4 条）
+            self.assertEqual(
+                [m["content"] for m in sess.recent],
+                ["降级后的裸调用", "模拟回复"],
+            )
+            self.assertIsNone(sess.conv_key)
 
     def test_session_cache_eviction(self) -> None:
         """回归：会话缓存超上限时淘汰空闲会话，防止内存无限增长。"""

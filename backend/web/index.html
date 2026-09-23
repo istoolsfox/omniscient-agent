@@ -626,26 +626,6 @@ textarea::placeholder { color: var(--text-3); }
 .login-card .lc-btn:disabled { opacity: .5; cursor: not-allowed; }
 .login-card .lc-tip { font-size: 11px; opacity: .5; text-align: center; margin-top: 14px; }
 
-/* ---------- 管理后台 ---------- */
-.admin-btn { color: inherit; }
-.admin-view { max-width: 980px; margin: 0 auto; padding: 20px; }
-.admin-view h2 { font-size: 22px; margin: 0 0 4px; }
-.admin-view .av-sub { font-size: 13px; opacity: .6; margin: 0 0 20px; }
-.av-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px,1fr)); gap: 12px; margin-bottom: 24px; }
-.av-card { padding: 16px; border-radius: 14px; background: var(--card, rgba(255,255,255,.04));
-  border: 1px solid var(--line, rgba(255,255,255,.08)); }
-.av-card .v { font-size: 26px; font-weight: 700; }
-.av-card .l { font-size: 12px; opacity: .6; margin-top: 4px; }
-.av-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
-.av-table th, .av-table td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line, rgba(255,255,255,.06)); }
-.av-table th { opacity: .55; font-weight: 500; font-size: 12px; }
-.av-table tr.clickable { cursor: pointer; }
-.av-table tr.clickable:hover td { background: rgba(255,255,255,.04); }
-.av-bars { display: flex; align-items: flex-end; gap: 2px; height: 90px; margin: 14px 0 24px; }
-.av-bars .bar { flex: 1; background: linear-gradient(180deg,#2e7cf6,#8b5cf6); border-radius: 3px 3px 0 0; min-height: 1px; }
-.av-muted { opacity: .55; }
-.av-back { display: inline-flex; align-items: center; gap: 6px; margin-bottom: 16px; cursor: pointer; opacity: .75; font-size: 13px; }
-.av-back:hover { opacity: 1; }
 
 /* ---------- 记忆透明面板（ohmo 记得你什么） & 每日心情报到 ---------- */
 .mem-card {
@@ -782,6 +762,94 @@ textarea::placeholder { color: var(--text-3); }
 .cr-line span { opacity: .75; font-size: 12.5px; }
 .cr-note { display: block; margin-top: 8px; font-size: 12.5px; opacity: .8; }
 
+/* ---------- 语音通话模式（豆包式：自动收音→听写→回复→朗读，可打断） ---------- */
+.vcall {
+  position: fixed; inset: 0; z-index: 90; display: none;
+  flex-direction: column; align-items: center; justify-content: center; gap: 24px;
+  background: radial-gradient(900px 520px at 50% -10%, rgba(46, 124, 246, .14), transparent 60%), rgba(9, 11, 15, .94);
+  backdrop-filter: blur(16px);
+}
+.vcall.open { display: flex; }
+.vc-orb {
+  position: relative; width: 132px; height: 132px; border-radius: 50%;
+  display: grid; place-items: center; color: #fff; cursor: pointer;
+  background: linear-gradient(135deg, var(--acc-a), var(--acc-b));
+  transition: transform .2s var(--ease-out), background .3s ease;
+}
+.vc-orb svg { width: 44px; height: 44px; }
+.vc-orb:active { transform: scale(.96); }
+.vc-orb::before, .vc-orb::after {
+  content: ""; position: absolute; inset: 0; border-radius: 50%;
+  border: 2px solid rgba(122, 118, 248, .35); animation: vcRipple 2.2s ease-out infinite;
+}
+.vc-orb::after { animation-delay: 1.1s; }
+@keyframes vcRipple { 0% { transform: scale(1); opacity: .8; } 100% { transform: scale(1.75); opacity: 0; } }
+@keyframes vcBreathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.06); } }
+.vcall.listening .vc-orb { animation: vcBreathe 1.3s ease-in-out infinite; }
+.vcall.thinking .vc-orb { animation: vcBreathe 1.7s ease-in-out infinite; background: linear-gradient(135deg, #6d5ef0, #8b5cf6); }
+.vcall.speaking .vc-orb { animation: vcBreathe .85s ease-in-out infinite; background: linear-gradient(135deg, #2ba3e0, #43c78d); }
+.vcall.muted .vc-orb { background: linear-gradient(135deg, #4a5261, #5b6472); animation: none; }
+.vcall.muted .vc-orb::before, .vcall.muted .vc-orb::after { animation: none; opacity: 0; }
+.vc-status { font-size: 15.5px; min-height: 24px; text-align: center; }
+.vc-heard {
+  max-width: min(560px, 84vw); text-align: center; font-size: 13.5px; color: var(--text-2);
+  min-height: 20px; word-break: break-word;
+}
+.vc-controls { display: flex; align-items: center; gap: 24px; }
+.vc-ctl {
+  width: 54px; height: 54px; border-radius: 50%; display: grid; place-items: center;
+  color: var(--text-2); border: 1px solid var(--line); background: var(--panel-in);
+  transition: all .2s var(--ease-out);
+}
+.vc-ctl svg { width: 22px; height: 22px; }
+.vc-ctl:hover { color: var(--text); transform: translateY(-2px); }
+.vc-ctl.on { color: var(--warn); border-color: rgba(232, 179, 75, .45); }
+.vc-ctl.hang { color: #fff; border: none; background: linear-gradient(135deg, #ef6a6a, #d84f53); }
+.vc-ctl.hang svg { width: 26px; height: 26px; }
+.vc-hint { font-size: 12px; color: var(--text-3); }
+
+/* ---------- 智能识人面板 ---------- */
+.sr-card {
+  width: min(620px, calc(100vw - 40px)); max-height: min(720px, calc(100vh - 60px));
+  background: var(--panel-solid); border: 1px solid var(--line); border-radius: 20px;
+  padding: 22px 22px 18px; display: flex; flex-direction: column; text-align: left;
+  animation: rise .35s var(--ease-out) both;
+}
+.sr-sub { font-size: 12px; color: var(--text-3); line-height: 1.65; margin: 6px 0 14px; }
+.sr-form label { display: block; font-size: 12px; color: var(--text-2); margin-bottom: 10px; }
+.sr-form input, .sr-form textarea {
+  display: block; width: 100%; margin-top: 5px; padding: 10px 13px; border-radius: 12px;
+  border: 1px solid var(--line); background: var(--panel-in); color: var(--text); font-size: 13.5px;
+}
+.sr-form textarea { min-height: 120px; resize: vertical; line-height: 1.6; }
+.sr-form input:focus, .sr-form textarea:focus { outline: none; border-color: rgba(120, 116, 250, .6); }
+.sr-go {
+  align-self: flex-end; padding: 10px 22px; border-radius: 12px; border: none; cursor: pointer;
+  color: #fff; font-size: 13.5px; background: linear-gradient(135deg, var(--acc-a), var(--acc-b));
+}
+.sr-go:disabled { opacity: .55; cursor: wait; }
+.sr-report {
+  overflow-y: auto; flex: 1; font-size: 13.5px; line-height: 1.75; white-space: pre-wrap;
+  scrollbar-width: thin; scrollbar-color: var(--line) transparent;
+}
+.sr-report code { background: var(--panel-in); padding: 1px 6px; border-radius: 6px; }
+.sr-risk {
+  display: flex; gap: 8px; align-items: baseline; padding: 10px 14px; margin-bottom: 12px;
+  border-radius: 12px; font-size: 13px; border: 1px solid rgba(244, 113, 116, .42);
+  background: linear-gradient(160deg, rgba(244, 113, 116, .12), rgba(139, 92, 246, .06));
+}
+.sr-risk.mid { border-color: rgba(232, 179, 75, .4); background: rgba(232, 179, 75, .08); }
+.sr-risk b { white-space: nowrap; }
+.sr-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 12px; }
+.sr-actions button {
+  padding: 8px 16px; border-radius: 10px; border: 1px solid var(--line);
+  color: var(--text-2); font-size: 13px; cursor: pointer;
+}
+.sr-actions button:hover { color: var(--text); }
+.sr-count { font-size: 11px; color: var(--text-3); text-align: right; margin-top: 4px; }
+
+
+
 </style>
 </head>
 <body>
@@ -818,6 +886,9 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
       </div>
     </div>
     <div class="spacer"></div>
+    <button class="icon-btn" id="vcallBtn" aria-label="语音对话" title="语音对话（像打电话一样连续聊，随时可打断）" style="display:none">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z"/></svg>
+    </button>
     <button class="icon-btn" id="adminBtn" aria-label="管理后台" title="管理后台">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg>
     </button>
@@ -827,11 +898,17 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
     <button class="icon-btn" id="knBtn" aria-label="知识侧重" title="知识侧重 · 各领域参考度可调，也可交给 ohmo 随对话自适应">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h13M21 17h-1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="19" cy="17" r="2"/></svg>
     </button>
+    <button class="icon-btn" id="srBtn" aria-label="智能识人" title="智能识人 · 描述一个人的行为，ohmo 帮你结构化分析（性格/动机/风险信号/相处建议）">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5-9.5-6.5-9.5-6.5z"/><circle cx="12" cy="12" r="2.6"/></svg>
+    </button>
     <button class="icon-btn" id="memBtn" aria-label="ohmo 的记忆" title="ohmo 记得你什么 · 可删除、可纠正">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 6.5C10.4 4.9 8.2 4 5.5 4H3v14h3c2.5 0 4.6.8 6 2.2 1.4-1.4 3.5-2.2 6-2.2h3V4h-2.5c-2.7 0-4.9.9-6.5 2.5z"/><path d="M12 6.5V20"/></svg>
     </button>
     <button class="icon-btn" id="moodBtn" aria-label="心情报到" title="今天心情如何？一天一报，ohmo 会懂你的节奏">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M12 20.5s-7.6-4.7-9.3-9.2C1.5 8 3.6 4.9 6.9 4.9c2.2 0 3.9 1.2 5.1 3 1.2-1.8 2.9-3 5.1-3 3.3 0 5.4 3.1 4.2 6.4-1.7 4.5-9.3 9.2-9.3 9.2z"/></svg>
+    </button>
+    <button class="icon-btn" id="musicBtn" aria-label="听歌打卡" title="今天在听什么？ohmo 想知道此刻陪你的是什么歌（可一键清除）">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18.5V6.2l11-2v12.3"/><circle cx="6.5" cy="18.5" r="2.5"/><circle cx="17.5" cy="16.5" r="2.5"/></svg>
     </button>
     <button class="icon-btn" id="gameBtn" aria-label="玩游戏" title="和 ohmo 玩一局">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 12h4M8 10v4M15 13h.01M18 11h.01"/><rect x="2.5" y="7" width="19" height="10" rx="5"/><path d="M12 7v-1.5a1.5 1.5 0 0 1 1.5-1.5h2"/></svg>
@@ -867,6 +944,24 @@ FINISH: unreviewed and undocumented is unfinished; this build ends with the fini
       <div class="hint">Enter 发送 · Shift+Enter 换行 · ohmo 有时会先听完再回你</div>
     </div>
   </footer>
+</div>
+
+<!-- 语音通话模式（豆包式：自动收音→听写→回复→朗读，说话即打断） -->
+<div class="vcall" id="vcall" aria-hidden="true">
+  <div class="vc-orb" id="vcOrb" role="button" tabindex="0" aria-label="说完想立即发送就点一下" title="点一下立即发送">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7"/></svg>
+  </div>
+  <div class="vc-status" id="vcStatus">正在听你说…</div>
+  <div class="vc-heard" id="vcHeard"></div>
+  <div class="vc-controls">
+    <button class="vc-ctl" id="vcMute" aria-label="静音麦克风" title="静音 / 取消静音">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7M3.5 3.5l17 17"/></svg>
+    </button>
+    <button class="vc-ctl hang" id="vcHang" aria-label="挂断" title="结束语音对话">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M3 10.5a14 14 0 0 1 18 0l-2.2 2.9a2 2 0 0 1-2.5.5l-1.6-.8a2 2 0 0 1-1.1-1.8v-1a6.2 6.2 0 0 0-3.2 0v1a2 2 0 0 1-1.1 1.8l-1.6.8a2 2 0 0 1-2.5-.5z"/></svg>
+    </button>
+  </div>
+  <div class="vc-hint">ohmo 说话时你开口即可打断 · 点圆球立即发送</div>
 </div>
 
 <!-- 会话抽屉 -->
@@ -2344,115 +2439,10 @@ document.addEventListener("keydown", (e) => {
 
 
 
-/* ---------- 管理后台 ---------- */
-let adminOpen = false, adminUid = null;
-
-async function adminFetch(path) {
-  const r = await fetch(`/v1/admin/usage${path}`, { headers: apiHeaders() });
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "请求失败");
-  return r.json();
-}
-
-function adminBar(chart) {
-  // chart: [{label, value}] 归一化成柱状（24h 时段热力用）
-  const max = Math.max(1, ...chart.map(c => c.value));
-  return `<div class="av-bars">${chart.map(c =>
-    `<div class="bar" style="height:${Math.round((c.value / max) * 100)}%" title="${c.label}:${c.value}"></div>`).join("")}</div>`;
-}
-
-async function openAdmin() {
-  adminOpen = true; adminUid = null;
-  $("#adminBtn").classList.add("active");
-  hideLogin();
-  stream.parentElement.querySelectorAll(".empty").forEach(e => e.remove());
-  stream.innerHTML = "";
-  await renderAdminOverview();
-}
-function closeAdmin() {
-  adminOpen = false; adminUid = null;
-  $("#adminBtn").classList.remove("active");
-}
-
-async function renderAdminOverview() {
-  const host = document.createElement("div");
-  host.className = "admin-view";
-  stream.appendChild(host);
-  host.innerHTML = `<h2>管理后台</h2><p class="av-sub">LLM 用量 · 峰值 · 时段分布</p><div id="avBody">加载中…</div>`;
-  try {
-    const ov = await adminFetch("/overview");
-    const users = await adminFetch("/users");
-    const hour = new Array(24).fill(0);
-    (ov.hourly || []).forEach(h => hour[h.hour] = h.calls);
-    $("#avBody").innerHTML = [
-      '<div class="av-cards">',
-      '<div class="av-card"><div class="v">' + ov.calls + '</div><div class="l">近7天调用</div></div>',
-      '<div class="av-card"><div class="v">' + ov.totalTokens.toLocaleString() + '</div><div class="l">总 token</div></div>',
-      '<div class="av-card"><div class="v">' + ov.activeUsers + '</div><div class="l">活跃用户</div></div>',
-      '<div class="av-card"><div class="v">' + ov.peakHourlyCalls + '</div><div class="l">单小时峰值</div></div>',
-      '<div class="av-card"><div class="v">' + ov.avgLatencyMs + 'ms</div><div class="l">平均延迟</div></div>',
-      '</div>',
-      '<p class="av-muted" style="font-size:12px;margin:0 0 4px">24 小时调用分布（峰值 ' + ov.peakHourlyCalls + '/h）</p>',
-      adminBar(hour.map(function(v, i) { return { label: i + "时", value: v }; })),
-      '<table class="av-table"><thead><tr><th>用户</th><th>调用</th><th>token</th><th>平均延迟</th><th>最近活跃</th></tr></thead><tbody>',
-      (users.length ? users.map(function(u) {
-        return '<tr class="clickable" data-uid="' + esc(u.user_id) + '"><td>' + esc(u.user_id) + '</td><td>' + u.calls + '</td><td>' + u.tokens.toLocaleString() + '</td><td>' + u.avgLatencyMs + 'ms</td><td class="av-muted">' + (u.lastSeen ? new Date(u.lastSeen).toLocaleString("zh-CN") : "—") + '</td></tr>';
-      }).join("") : '<tr><td colspan="5" class="av-muted">暂无用量数据</td></tr>'),
-      '</tbody></table>',
-    ].join("");
-    host.querySelectorAll("tr[data-uid]").forEach(tr =>
-      tr.addEventListener("click", () => renderAdminUser(tr.dataset.uid)));
-  } catch (e) {
-    const b = host.querySelector("#avBody") || host;
-    b.innerHTML = `<p class="av-muted">统计加载失败：${esc(e.message)}</p>`;
-  }
-}
-
-async function renderAdminUser(uid) {
-  adminUid = uid;
-  stream.innerHTML = "";
-  const host = document.createElement("div");
-  host.className = "admin-view";
-  stream.appendChild(host);
-  host.innerHTML = `<div class="av-back" id="avBack">‹ 返回</div><h2>${esc(uid)}</h2><p class="av-sub">用量详情</p><div id="avBody">加载中…</div>`;
-  $("#avBack").addEventListener("click", renderAdminOverview);
-  try {
-    const d = await adminFetch(`/users/${encodeURIComponent(uid)}`);
-    const hour = new Array(24).fill(0);
-    (d.hourly || []).forEach(h => hour[h.hour] = h.calls);
-    $("#avBody").innerHTML = [
-      '<div class="av-cards">',
-      '<div class="av-card"><div class="v">' + d.calls + '</div><div class="l">调用次数</div></div>',
-      '<div class="av-card"><div class="v">' + d.totalTokens.toLocaleString() + '</div><div class="l">总 token</div></div>',
-      '<div class="av-card"><div class="v">' + d.avgLatencyMs + 'ms</div><div class="l">平均延迟</div></div>',
-      '</div>',
-      '<p class="av-muted" style="font-size:12px">按类型</p>',
-      '<table class="av-table"><tbody>',
-      ((d.byType || []).length ? d.byType.map(function(t) {
-        return '<tr><td>' + esc(t.type) + '</td><td>' + t.calls + '</td><td>' + t.tokens.toLocaleString() + ' token</td></tr>';
-      }).join("") : "<tr><td class='av-muted'>无</td></tr>"),
-      '</tbody></table>',
-      '<p class="av-muted" style="font-size:12px;margin-top:14px">24 小时分布</p>',
-      adminBar(hour.map(function(v, i) { return { label: i + "时", value: v }; })),
-      '<p class="av-muted" style="font-size:12px">最近请求</p>',
-      '<table class="av-table"><thead><tr><th>时间</th><th>类型</th><th>模型</th><th>prompt/complete</th><th>延迟</th></tr></thead><tbody>',
-      ((d.recent || []).length ? d.recent.map(function(r) {
-        return '<tr><td class="av-muted">' + new Date(r.createdAt).toLocaleString("zh-CN") + '</td><td>' + esc(r.type) + '</td><td class="av-muted">' + esc(r.model || "—") + '</td><td>' + r.promptTokens + '/' + r.completionTokens + '</td><td>' + r.latencyMs + 'ms</td></tr>';
-      }).join("") : "<tr><td colspan='5' class='av-muted'>暂无</td></tr>"),
-      '</tbody></table>',
-    ].join("");
-  } catch (e) {
-    $("#avBody").innerHTML = `<p class="av-muted">详情加载失败：${esc(e.message)}</p>`;
-  }
-}
-
-async function toggleAdmin() {
-  if (adminOpen) { closeAdmin(); stream.innerHTML = ""; emptyState(); return; }
-  // 通过身份校验确保是站长
-  const a = getAuth();
-  if (!a || !a.is_staff) { showErr("需要站长权限"); return; }
-  await openAdmin();
-}
-$("#adminBtn").addEventListener("click", toggleAdmin);
+/* ---------- 管理后台：独立控制台页 /admin（站长专属，页面自带登录门） ---------- */
+$("#adminBtn").addEventListener("click", () => {
+  window.open("/admin", "_blank", "noopener");
+});
 
 /* ---------- 新用户引导问卷（先让 AI 对你有一个基础印象） ---------- */
 function showOnboarding(st) {
@@ -2587,6 +2577,8 @@ function loadVoiceConfig() {
     .then((c) => {
       VOICE.asr = !!c.asr; VOICE.tts = !!c.tts;
       $("#micBtn").style.display = VOICE.asr ? "grid" : "none";
+      // 语音通话需要"能听 + 能说"双通道，缺一退化为按住说话/手动朗读
+      $("#vcallBtn").style.display = (VOICE.asr && VOICE.tts) ? "inline-flex" : "none";
     })
     .catch(() => { $("#micBtn").style.display = "none"; });
 }
@@ -2677,6 +2669,305 @@ async function transcribeBlob(blob) {
   }
 }
 $("#micBtn").addEventListener("click", toggleRecord);
+
+/* ---------- 语音通话（豆包式连续对话：听→写→想→说，人声可打断朗读） ----------
+   半双工实现：浏览器端 VAD（AnalyserNode 测 RMS）自动断句收音 → 既有 ASR/TTS
+   端点往返。不做 WebRTC/流式 ASR——服务器 1.6GB 内存撑不起媒体基础设施，
+   一问一答的体感靠"静音 1.2s 自动发送 + 朗读中检测到人声立即让路"逼近。 */
+const VC = {
+  active: false, opening: false, muted: false, state: "idle",   // idle|listening|transcribing|thinking|speaking
+  stream: null, ac: null, analyser: null, buf: null,
+  recorder: null, chunks: [], bytes: 0, sendOnStop: false,
+  audio: null, audioUrl: null,
+  speechTicks: 0, silenceTicks: 0, spoke: false, vadTimer: null, recStart: 0,
+};
+const VC_LEVEL = .02, VC_QUIET = .012, VC_TICK = 90;  // RMS 阈值/静音阈/检测节拍
+const VC_SILENCE_STOP = 13;   // 静音 ~1.2s 自动断句发送
+const VC_BARGE_TICKS = 4;     // 朗读中持续 ~0.36s 人声才算打断（阈值加倍，防环境噪声）
+const VC_MAX_UTTER = 30000;   // 单句 30s 保险
+const VC_MIN_BLOB = 2000;     // 小于 2KB 视为没说到话
+
+function vcSet(state, statusText) {
+  VC.state = state;
+  const el = $("#vcall");
+  el.classList.toggle("listening", state === "listening");
+  el.classList.toggle("thinking", state === "transcribing" || state === "thinking");
+  el.classList.toggle("speaking", state === "speaking");
+  if (statusText) $("#vcStatus").textContent = statusText;
+}
+
+async function vcOpen() {
+  if (VC.active || VC.opening) return;           // 防重入（含 await 窗口期）
+  if (!USER || !VOICE.asr || !VOICE.tts) return;
+  VC.opening = true;                              // getUserMedia 期间再点不开第二份
+  try {
+    VC.stream = await navigator.mediaDevices.getUserMedia(
+      { audio: { echoCancellation: true, noiseSuppression: true } });
+  } catch { showErr("没有获得麦克风授权"); VC.opening = false; return; }
+  VC.opening = false;
+  VC.active = true; VC.muted = false;
+  $("#vcall").classList.add("open");
+  $("#vcall").setAttribute("aria-hidden", "false");
+  $("#vcHeard").textContent = "";
+  stopSpeak();                                   // 两路声音不打架
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  VC.ac = new Ctx();
+  if (VC.ac.state === "suspended") await VC.ac.resume();   // iOS 需手势内解锁
+  const src = VC.ac.createMediaStreamSource(VC.stream);
+  VC.analyser = VC.ac.createAnalyser(); VC.analyser.fftSize = 512;
+  VC.buf = new Float32Array(VC.analyser.fftSize);
+  src.connect(VC.analyser);                      // 只做电平分析，录音仍走 MediaRecorder
+  VC.vadTimer = setInterval(vcVad, VC_TICK);
+  vcListenStart();
+}
+
+function vcStopAudio() {
+  if (VC.audio) { VC.audio.pause(); VC.audio = null; }
+  if (VC.audioUrl) { URL.revokeObjectURL(VC.audioUrl); VC.audioUrl = null; }
+}
+
+function vcClose() {
+  if (!VC.active) return;
+  VC.active = false;
+  clearInterval(VC.vadTimer);
+  VC.sendOnStop = false;
+  if (VC.recorder && VC.recorder.state !== "inactive") { try { VC.recorder.stop(); } catch { } }
+  VC.recorder = null;
+  vcStopAudio();
+  if (VC.ac) { VC.ac.close().catch(() => {}); VC.ac = null; }
+  if (VC.stream) { VC.stream.getTracks().forEach(t => t.stop()); VC.stream = null; }
+  $("#vcall").classList.remove("open", "listening", "thinking", "speaking", "muted");
+  $("#vcall").setAttribute("aria-hidden", "true");
+  $("#vcMute").classList.remove("on");
+  vcSet("idle", "");
+  if (!pending) setStatus("", "在线");
+}
+
+function vcRms() {
+  if (!VC.analyser) return 0;
+  VC.analyser.getFloatTimeDomainData(VC.buf);
+  let s = 0;
+  for (let i = 0; i < VC.buf.length; i++) s += VC.buf[i] * VC.buf[i];
+  return Math.sqrt(s / VC.buf.length);
+}
+
+function vcVad() {
+  if (!VC.active || VC.muted) return;
+  const rms = vcRms();
+  if (VC.state === "listening") {
+    if (rms > VC_LEVEL) { VC.silenceTicks = 0; VC.spoke = true; }
+    else if (VC.spoke && ++VC.silenceTicks >= VC_SILENCE_STOP) { vcRecorderStop(true); return; }
+    if (Date.now() - VC.recStart > VC_MAX_UTTER) vcRecorderStop(true);   // 单句超长保险
+  } else if (VC.state === "speaking") {
+    // 打断：朗读中检测到持续人声（阈值×2，回声消除后再验一轮）→ 让路
+    VC.speechTicks = rms > VC_LEVEL * 2 ? VC.speechTicks + 1 : 0;
+    if (VC.speechTicks >= VC_BARGE_TICKS) { vcStopAudio(); vcListenStart(); }
+  }
+}
+
+function vcListenStart() {
+  if (!VC.active || VC.muted || !VC.stream) return;
+  VC.chunks = []; VC.bytes = 0; VC.spoke = false; VC.silenceTicks = 0;
+  VC.speechTicks = 0; VC.recStart = Date.now();
+  try {
+    const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus") ? "audio/webm" : "";
+    VC.recorder = mime ? new MediaRecorder(VC.stream, { mimeType: mime }) : new MediaRecorder(VC.stream);
+  } catch (e) { showErr("无法开始录音：" + e.message); vcClose(); return; }
+  VC.recorder.ondataavailable = (e) => {
+    if (e.data && e.data.size) { VC.chunks.push(e.data); VC.bytes += e.data.size; }
+  };
+  const selfRecorder = VC.recorder;
+  VC.recorder.onstop = () => {
+    if (VC.recorder === selfRecorder) VC.recorder = null;   // mute 快速切换时旧实例晚到不误清新 recorder
+    const send = VC.sendOnStop; VC.sendOnStop = false;
+    const type = (selfRecorder.mimeType) || "audio/webm";
+    const blob = new Blob(VC.chunks, { type });
+    if (!VC.active) return;
+    // 没检出过人声就不送 ASR：安静房间挂机会变成每 30s 一次付费听写死循环
+    if (send && VC.spoke && blob.size >= VC_MIN_BLOB) vcTranscribe(blob);
+    else if (send) vcListenStart();              // 一片安静，没录到话 → 继续听
+  };
+  VC.recorder.start(500);
+  vcSet("listening", "正在听你说…");
+}
+
+function vcRecorderStop(send) {
+  if (!VC.recorder || VC.recorder.state === "inactive") return;
+  VC.sendOnStop = send;
+  VC.recorder.stop();
+}
+
+async function vcTranscribe(blob) {
+  vcSet("transcribing", "在听写…");
+  try {
+    const r = await fetch(`/v1/voice/${USER.user_id}/transcribe`, {
+      method: "POST",
+      headers: { ...apiHeaders(), "Content-Type": blob.type || "audio/webm" },
+      body: blob
+    });
+    if (r.status === 401) { vcClose(); clearAuth(); showLogin(); return; }
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "识别失败");
+    const d = await r.json();
+    const text = (d.text || "").trim();
+    if (!text) { vcListenStart(); return; }
+    $("#vcHeard").textContent = text;
+    addMsg("me", text, Date.now());
+    await vcChat(text);
+  } catch {
+    $("#vcStatus").textContent = "听写失败，继续听…";
+    setTimeout(() => { if (VC.active && !VC.muted) vcListenStart(); }, 600);
+  }
+}
+
+async function vcChat(text) {
+  vcSet("thinking", "ohmo 正在想…");
+  showTyping();
+  let res;
+  try {
+    res = await api(`/v1/chat/${USER.user_id}`, {
+      method: "POST", body: JSON.stringify({ message: text, conv_id: CONV_ID })
+    });
+  } catch {
+    hideTyping();
+    vcSpeak("哎呀，刚才出错了，你再说一遍？");
+    return;
+  }
+  hideTyping();
+  if (res.convId) CONV_ID = res.convId;
+  if (res.crisis && res.crisis.level === "high") showCrisisCard(res.crisis.resources);
+  let reply = "";
+  if (res.decision === "listening") reply = "嗯，我在听。";   // ohmo 选择只听：语音里给个短应答
+  else if (res.reply) reply = Array.isArray(res.chunks) && res.chunks.length ? res.chunks.join("") : res.reply;
+  if (!reply) { vcListenStart(); return; }
+  addMsg("ai", reply, Date.now());
+  setListening(res.pending || 0);
+  vcSpeak(reply);
+}
+
+async function vcSpeak(text) {
+  if (!VC.active) return;
+  vcSet("speaking", "ohmo 正在说…");
+  VC.speechTicks = 0;
+  try {
+    const r = await fetch(`/v1/voice/${USER.user_id}/speak`, {
+      method: "POST",
+      headers: { ...apiHeaders(), "Content-Type": "application/json" },
+      body: JSON.stringify({ text })
+    });
+    if (r.status === 401) { vcClose(); clearAuth(); showLogin(); return; }
+    if (!r.ok) throw new Error("合成失败");
+    const blob = await r.blob();
+    if (!VC.active || VC.state !== "speaking") return;   // 合成期间被打断/挂断
+    VC.audioUrl = URL.createObjectURL(blob);
+    VC.audio = new Audio(VC.audioUrl);
+    VC.audio.onended = () => { if (VC.active && VC.state === "speaking") vcListenStart(); };
+    await VC.audio.play();
+  } catch {
+    if (VC.active && !VC.muted) vcListenStart();   // 合成失败不堵对话循环
+  }
+}
+
+$("#vcallBtn").addEventListener("click", vcOpen);
+$("#vcHang").addEventListener("click", vcClose);
+$("#vcOrb").addEventListener("click", () => { if (VC.state === "listening") vcRecorderStop(true); });
+$("#vcMute").addEventListener("click", () => {
+  VC.muted = !VC.muted;
+  $("#vcall").classList.toggle("muted", VC.muted);
+  $("#vcMute").classList.toggle("on", VC.muted);
+  if (VC.muted) {
+    VC.sendOnStop = false;
+    if (VC.recorder && VC.recorder.state !== "inactive") { try { VC.recorder.stop(); } catch { } }
+    vcStopAudio();
+    vcSet("idle", "麦克风已静音");
+  } else {
+    vcListenStart();
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && VC.active) vcClose();
+});
+
+/* ---------- 智能识人（描述行为 → 六维结构化报告） ---------- */
+const SR_RISK_TEXT = {
+  high: "🔴 检出高危信号：请把这件事告诉一位你信任的人，保留聊天记录等证据，安全优先。",
+  medium: "🟠 检出中危信号：建议放慢节奏、设立边界，继续观察一致性。",
+};
+
+async function openShirenPanel() {
+  if (!USER) return;
+  removeEl(document.querySelector(".mem-mask"));
+  const mask = document.createElement("div");
+  mask.className = "ob-mask mem-mask";
+  mask.innerHTML = `
+    <div class="sr-card">
+      <div class="mem-head">
+        <b>智能识人</b>
+        <button class="mem-x" aria-label="关闭">✕</button>
+      </div>
+      <div class="sr-sub">把你观察到的<strong>具体行为</strong>描述出来（越具体越准：他做了什么、说了什么、什么场合）。
+        ohmo 会从性格画像、动机诚意、风险信号、行为一致性、相处建议、信息质量六个维度做概率分析，
+        而不是下判决。</div>
+      <div class="sr-form" id="srForm">
+        <label>他是谁
+          <input id="srSubject" type="text" maxlength="40" placeholder="如：相亲对象 / 新同事 / 追求我的人">
+        </label>
+        <label>我们的关系（可选）
+          <input id="srRelation" type="text" maxlength="40" placeholder="如：认识两周，见过三次">
+        </label>
+        <label>观察记录（他/她的具体言行）
+          <textarea id="srObs" maxlength="6000"
+            placeholder="例：约会三次每次迟到半小时以上，被问到就说「你太计较」；对服务员态度很差但对我很殷勤；聊天从不问我的事，只讲自己的成就……"></textarea>
+          <div class="sr-count"><span id="srN">0</span> / 6000</div>
+        </label>
+        <button class="sr-go" id="srGo">开始分析</button>
+      </div>
+      <div class="sr-report" id="srReport" style="display:none"></div>
+      <div class="sr-actions" id="srActions" style="display:none">
+        <button id="srCopy">复制报告</button>
+        <button id="srAgain">再分析一个人</button>
+      </div>
+    </div>`;
+  document.body.appendChild(mask);
+  mask.addEventListener("click", (e) => { if (e.target === mask) mask.remove(); });
+  mask.querySelector(".mem-x").addEventListener("click", () => mask.remove());
+  const obs = mask.querySelector("#srObs");
+  obs.addEventListener("input", () => { mask.querySelector("#srN").textContent = obs.value.length; });
+
+  mask.querySelector("#srGo").addEventListener("click", async () => {
+    const subject = mask.querySelector("#srSubject").value.trim();
+    const observations = obs.value.trim();
+    if (!subject) { showErr("先填一下\"他是谁\""); return; }
+    if (observations.length < 20) { showErr("观察记录太短了——多写几条具体行为，分析才有依据"); return; }
+    const btn = mask.querySelector("#srGo");
+    btn.disabled = true; btn.textContent = "正在分析…（约十几秒）";
+    try {
+      const res = await api(`/v1/shiren/${USER.user_id}/analyze`, {
+        method: "POST",
+        body: JSON.stringify({ subject, observations, relation: mask.querySelector("#srRelation").value.trim() })
+      });
+      mask.querySelector("#srForm").style.display = "none";
+      const rep = mask.querySelector("#srReport");
+      const riskNote = SR_RISK_TEXT[res.risk_level];
+      rep.innerHTML =
+        (riskNote ? `<div class="sr-risk${res.risk_level === "medium" ? " mid" : ""}"><b>安全提醒</b><span>${riskNote}</span></div>` : "") +
+        md(res.report);
+      rep.style.display = "block";
+      const acts = mask.querySelector("#srActions");
+      acts.style.display = "flex";
+      acts.querySelector("#srCopy").onclick = async () => {
+        try { await navigator.clipboard.writeText(res.report); showErr("已复制到剪贴板"); }
+        catch { showErr("复制失败，请手动选择"); }
+      };
+      acts.querySelector("#srAgain").onclick = () => { mask.remove(); openShirenPanel(); };
+    } catch (e) {
+      showErr(`分析失败：${e.message}`);
+    } finally {
+      btn.disabled = false; btn.textContent = "开始分析";
+    }
+  });
+  obs.focus();
+}
+$("#srBtn").addEventListener("click", openShirenPanel);
 
 /* ---------- 记忆透明面板（ohmo 记得你什么 · 可删可教） ---------- */
 async function openMemoryPanel() {
@@ -2944,6 +3235,145 @@ async function openMoodPanel() {
 }
 $("#moodBtn").addEventListener("click", openMoodPanel);
 
+/* ---------- 听歌打卡（音乐感知） ---------- */
+const MUSIC_FEELS = [
+  { key: "hype", emoji: "🔥", label: "燥" },
+  { key: "groovy", emoji: "🕺", label: "轻快" },
+  { key: "calm", emoji: "🌊", label: "安静" },
+  { key: "healing", emoji: "🫂", label: "治愈" },
+  { key: "wistful", emoji: "🌧", label: "伤感" },
+  { key: "venting", emoji: "⚡", label: "发泄" },
+];
+const MUSIC_SCENES = [
+  { key: "commute", label: "通勤" },
+  { key: "focus", label: "工作/学习" },
+  { key: "workout", label: "运动" },
+  { key: "bedtime", label: "睡前" },
+  { key: "late_night", label: "深夜发呆" },
+  { key: "nostalgia", label: "怀念过去" },
+  { key: "random", label: "随便听听" },
+];
+let musicDays = [], musicToday = null, musicSel = null, musicScene = "";
+
+function musicList(days) {
+  // 最近打卡的文字列表（曲线复用 moodCurve：valence 同坐标系）
+  const cn = (s) => { const t = new Date(s + "T00:00:00"); return `${t.getMonth() + 1}/${t.getDate()}`; };
+  return days.slice(-5).reverse().map((d) =>
+    `<div class="mood-cap" style="text-align:left">${cn(d.day)} 《${esc(d.track || "")}》 · ${esc(d.feel || d.preset || "")}${d.sceneLabel ? ` · ${esc(d.sceneLabel)}` : ""}${d.note ? ` · ${esc(d.note)}` : ""}</div>`
+  ).join("");
+}
+
+async function openMusicPanel() {
+  if (!USER) return;
+  removeEl(document.querySelector(".music-mask"));
+  const mask = document.createElement("div");
+  mask.className = "ob-mask music-mask";
+  mask.innerHTML = `
+    <div class="mood-card">
+      <button class="mem-x" aria-label="关闭" style="position:absolute;top:14px;right:14px;">✕</button>
+      <h3>今天在听什么？</h3>
+      <p class="mood-sub">ohmo 会从你听的歌里懂你的状态（一天一条，可改口）</p>
+      <input class="mood-note" id="musicTrack" maxlength="80" placeholder="歌名（可以带上歌手）" style="margin-top:12px">
+      <input class="mood-note" id="musicLyrics" maxlength="300" placeholder="贴一句歌词，帮你猜听感（可选）" style="margin:8px 0 0">
+      <button id="musicGuess" style="background:none;border:none;color:var(--acc-b);font-size:11.5px;cursor:pointer;padding:4px 0">🎵 猜听感</button>
+      <div class="mood-row" id="musicFeels">${MUSIC_FEELS.map((m) =>
+        `<button data-k="${m.key}" title="${m.label}" aria-label="${m.label}">${m.emoji}</button>`).join("")}
+      </div>
+      <div class="mood-cap" style="text-align:left;margin:2px 0 6px">在什么场景听？（可选）</div>
+      <div class="mood-row" style="gap:5px;flex-wrap:wrap;margin:0 0 4px">${MUSIC_SCENES.map((s) =>
+        `<button data-s="${s.key}" style="font-size:12px;width:auto;padding:4px 10px;border-radius:999px" class="scene-chip">${esc(s.label)}</button>`).join("")}
+      </div>
+      <input class="mood-note" id="musicNote" maxlength="60" placeholder="想补一句吗（可选）">
+      <button class="mood-save" id="musicSave">打卡</button>
+      <div class="mood-chart" id="musicChart"></div>
+      <button id="musicPurge" style="background:none;border:none;color:var(--text-3);font-size:11.5px;cursor:pointer;margin-top:6px">清除全部听歌记录</button>
+    </div>`;
+  document.body.appendChild(mask);
+  mask.querySelector(".mood-card").style.position = "relative";
+  mask.addEventListener("click", (e) => { if (e.target === mask) mask.remove(); });
+  mask.querySelector(".mem-x").addEventListener("click", () => mask.remove());
+
+  const chartEl = mask.querySelector("#musicChart");
+  const renderChart = (profileLine) => {
+    if (!musicDays.length) {
+      chartEl.innerHTML = `<div class="mood-cap">多打卡几天，ohmo 会从听感的变化里看见你</div>`;
+      return;
+    }
+    chartEl.innerHTML = moodCurve(musicDays.map((d) => ({ ...d, mood: d.feel || d.preset }))) + musicList(musicDays) +
+      (profileLine ? `<div class="mood-cap" style="color:var(--acc-b)">最近的他：${esc(profileLine)}</div>` : "");
+  };
+  const syncSave = () => {
+    mask.querySelector("#musicSave").textContent = musicToday ? "更新今天在听的" : "打卡";
+  };
+  const selectFeel = (key) => {
+    musicSel = key;
+    mask.querySelectorAll("#musicFeels button").forEach((x) => x.classList.toggle("sel", x.dataset.k === key));
+  };
+  mask.querySelectorAll("#musicFeels button").forEach((b) => b.addEventListener("click", () => selectFeel(b.dataset.k)));
+  mask.querySelectorAll(".scene-chip").forEach((b) => b.addEventListener("click", () => {
+    musicScene = (musicScene === b.dataset.s) ? "" : b.dataset.s;  // 再点一次取消
+    mask.querySelectorAll(".scene-chip").forEach((x) => x.classList.toggle("sel", x.dataset.s === musicScene && musicScene !== ""));
+  }));
+  /* 贴歌词猜听感：本地词典分析，返回后自动选中推荐听感 */
+  mask.querySelector("#musicGuess").addEventListener("click", async () => {
+    const text = mask.querySelector("#musicLyrics").value.trim();
+    if (!text) { showErr("先贴一句歌词呀"); return; }
+    try {
+      const r = await api(`/v1/music/${USER.user_id}/analyze-lyrics`, {
+        method: "POST", body: JSON.stringify({ text })
+      });
+      if (r.suggested) {
+        selectFeel(r.suggested);
+        showErr(`这句歌词感觉是「${r.suggestedLabel}」${r.suggestedEmoji}（可以改）`);
+      } else {
+        showErr("这句没读出明显情绪，你自己选一个吧");
+      }
+    } catch (e) { showErr(`猜听感失败：${e.message}`); }
+  });
+  mask.querySelector("#musicSave").addEventListener("click", async () => {
+    const track = mask.querySelector("#musicTrack").value.trim();
+    if (!track) { showErr("先写下歌名呀"); return; }
+    if (!musicSel) { showErr("选一个听感吧"); return; }
+    try {
+      const r = await api(`/v1/music/${USER.user_id}`, {
+        method: "POST", body: JSON.stringify({ track, preset: musicSel, note: mask.querySelector("#musicNote").value.trim(), scene: musicScene })
+      });
+      musicToday = r.today;
+      $("#musicBtn").classList.add("on");
+      const i = musicDays.findIndex((d) => d.day === musicToday.day);
+      if (i >= 0) musicDays[i] = musicToday; else { musicDays.push(musicToday); musicDays.sort((a, b) => a.day < b.day ? -1 : 1); }
+      renderChart(); syncSave();
+    } catch (e) { showErr(`打卡失败：${e.message}`); }
+  });
+  mask.querySelector("#musicPurge").addEventListener("click", async () => {
+    if (!confirm("确定清空全部听歌打卡吗？此操作不可恢复。")) return;
+    try {
+      await api(`/v1/music/${USER.user_id}`, { method: "DELETE" });
+      musicDays = []; musicToday = null; musicSel = null; musicScene = "";
+      mask.querySelectorAll("#musicFeels button, .scene-chip").forEach((x) => x.classList.remove("sel"));
+      $("#musicBtn").classList.remove("on");
+      renderChart(); syncSave();
+    } catch (e) { showErr(`清除失败：${e.message}`); }
+  });
+
+  try {
+    const d = await api(`/v1/music/${USER.user_id}?days=14`);
+    musicDays = d.days || []; musicToday = d.today || null;
+    if (musicToday) {
+      musicSel = musicToday.preset || null;
+      musicScene = musicToday.scene || "";
+      selectFeel(musicSel);
+      mask.querySelectorAll(".scene-chip").forEach((x) => x.classList.toggle("sel", x.dataset.s === musicScene && musicScene !== ""));
+      mask.querySelector("#musicTrack").value = musicToday.track || "";
+      mask.querySelector("#musicNote").value = musicToday.note || "";
+    }
+    renderChart(d.profileLine || ""); syncSave();
+  } catch {
+    renderChart();
+  }
+}
+$("#musicBtn").addEventListener("click", openMusicPanel);
+
 /* ---------- 启动 ---------- */
 (async function boot() {
   const auth = getAuth();
@@ -2972,6 +3402,10 @@ $("#moodBtn").addEventListener("click", openMoodPanel);
     /* 今天已心情报到 → 顶栏爱心点亮（PG 未启用时静默） */
     api(`/v1/daily-mood/${USER.user_id}?days=1`)
       .then((d) => { if (d && d.today) $("#moodBtn").classList.add("on"); })
+      .catch(() => {});
+    /* 今天已听歌打卡 → 顶栏音符点亮（PG 未启用时静默） */
+    api(`/v1/music/${USER.user_id}?days=1`)
+      .then((d) => { if (d && d.today) $("#musicBtn").classList.add("on"); })
       .catch(() => {});
     /* 会话优先：有 PG 会话则自动进入最近一个，无则退回旧的平铺历史 */
     try {

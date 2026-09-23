@@ -30,7 +30,7 @@ class ServerTestCase(unittest.TestCase):
         os.environ["DEEPSEEK_API_KEY"] = "sk-test"
         os.environ["DEEPSEEK_BASE_URL"] = "http://127.0.0.1:1"
         # 站长：创建用户/管理端需要站长 token
-        cls.admin = users.create_user("admin", "站长", auth_token="admin-token", is_staff=True)
+        cls.admin = users.create_user("admin", "站长", auth_token="Test-Token-Staff1", is_staff=True)
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -46,7 +46,7 @@ class ServerTestCase(unittest.TestCase):
 
         app = server.build_app()
         client = TestClient(app)
-        admin_headers = {"Authorization": "Bearer admin-token"}
+        admin_headers = {"Authorization": "Bearer Test-Token-Staff1"}
 
         # 健康检查公开；受保护接口无 token 一律 401
         self.assertEqual(client.get("/health").status_code, 200)
@@ -119,7 +119,7 @@ class ServerTestCase(unittest.TestCase):
 
         app = server.build_app()
         client = TestClient(app)
-        admin_headers = {"Authorization": "Bearer admin-token"}
+        admin_headers = {"Authorization": "Bearer Test-Token-Staff1"}
         r = client.post("/v1/users", json={"user_id": "bob", "display_name": "Bob"},
                         headers=admin_headers)
         self.assertEqual(r.status_code, 201, r.text)
@@ -168,7 +168,7 @@ class ServerTestCase(unittest.TestCase):
         import server
 
         client = TestClient(server.build_app())
-        admin_headers = {"Authorization": "Bearer admin-token"}
+        admin_headers = {"Authorization": "Bearer Test-Token-Staff1"}
         r = client.post("/v1/users", json={"user_id": "carol", "display_name": "Carol"},
                         headers=admin_headers)
         self.assertEqual(r.status_code, 201, r.text)

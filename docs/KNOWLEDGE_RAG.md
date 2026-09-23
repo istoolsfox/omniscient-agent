@@ -115,10 +115,20 @@ python backend/scripts/install_knowledge.py --all-users   # 全部沙箱用户
 | 文件 | 职责 |
 |---|---|
 | `backend/knowledge/MANUAL.md` | 常驻行为手册（原则/分诊/红线/AI 身份）——改它=改 ohmo 底色 |
-| `backend/knowledge/**` | 知识语料（9 学科，亦即检索库） |
+| `backend/knowledge/**` | 知识语料（10 学科 + shiren 识人域，亦即检索库） |
 | `backend/knowledge/build_index.py` | 索引构建 CLI |
 | `backend/core/ports.py` | `KnowledgeRetriever` / `KnowledgeHit` 端口 |
 | `backend/adapters/knowledge_retriever.py` | 切块/索引/词法+语义 provider/检索器 |
 | `backend/services/knowledge_context.py` | 注入编排（手册+命中+护栏+降级） |
+| `backend/services/people_reading.py` | 智能识人：shiren 域独占检索 + 量规 prompt + 确定性护栏（独立端点，不进聊天链路） |
 | `backend/multi_user.py` | 接线点：`reply_now` 时 augment(merged) |
 | `backend/scripts/eval_knowledge.py` | 检索评测（27 条话术回归） |
+
+### shiren 识人域的特殊性
+
+`knowledge/shiren/` 除参与聊天 RAG 外，还是 `POST /v1/shiren/{user_id}/analyze`
+的独立语料：分析时用 `domain_weights={shiren:1.0, 其余:0}` 独占检索（不吃
+哲学/中医语料），量规 `references/rubric.md` 是 prompt 合约（六维结构/置信度
+标尺/风险三级），**格式即合约，改它需同步改 `services/people_reading.py`**。
+证据分级（学术>传统>经验）与"概率不判决"红线由服务层 `violates/scrub/
+ensure_disclaimer` 确定性兜底，详见 `docs/EVALS.md` 第 2 层。

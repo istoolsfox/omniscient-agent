@@ -115,6 +115,25 @@ def openharness_src() -> str | None:
     return None
 
 
+def openharness_root() -> Path | None:
+    """OpenHarness 仓库根（含 ohmo/ 且含 src/ 或 pyproject.toml 的目录）。
+
+    全仓库唯一实现：ohmo_gateway 的 sys.path 注入、memory_store 的 ohmo 包
+    探测、evolution 的记忆工具导入共用——旧版三处各自从 ohmo_bin 反推
+    （其中 evolution 用固定三级 parent，venv 布局一变就错），漂移风险高。
+    """
+    try:
+        bin_path = Path(ohmo_bin()).resolve()
+    except OSError:
+        return None
+    for parent in bin_path.parents:
+        if (parent / "ohmo").is_dir() and (
+            (parent / "src").is_dir() or (parent / "pyproject.toml").is_file()
+        ):
+            return parent
+    return None
+
+
 def ohmo_python() -> str:
     """OpenHarness venv 的 Python 解释器：OHMO_PYTHON > ohmo 同目录 python > 当前解释器。"""
     override = getenv("OHMO_PYTHON")

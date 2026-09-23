@@ -127,14 +127,14 @@ class VoiceEndpointTestCase(unittest.TestCase):
         import server
 
         try:
-            admin = users.create_user(f"vadmin{os.getpid()}", auth_token="v-admin", is_staff=True)
+            admin = users.create_user(f"vadmin{os.getpid()}", auth_token="Test-Token-Voice1", is_staff=True)
         except users.UserExistsError:
             admin = users.get_user(f"vadmin{os.getpid()}")
         uid = f"vuser{os.getpid()}{next(self._seq)}"
         app = server.build_app()
         client = TestClient(app)
         r = client.post("/v1/users", json={"user_id": uid},
-                        headers={"Authorization": "Bearer v-admin"})
+                        headers={"Authorization": "Bearer Test-Token-Voice1"})
         self.assertEqual(r.status_code, 201, r.text)
         return client, {"Authorization": f"Bearer {r.json()['token']}"}, uid
 

@@ -113,10 +113,11 @@ class KnowledgeRetriever(Protocol):
     知识层永远不允许拖垮聊天主链路。
     """
 
-    def search(self, query: str, top_k: int = 3,
+    def search(self, query: str, top_k: "int | None" = None,
                domain_weights: "Mapping[str, float] | None" = None) -> list[KnowledgeHit]:
         """domain_weights：学科 → 相对权重（0~1），乘进得分参与排序；
-        None = 不加权。实现可以不支持，但端口签名统一（调用方传参即生效）。"""
+        None = 不加权。top_k=None 表示由实现取环境配置缺省；显式传参即生效
+        （实现不得用环境变量覆盖调用方显式指定的值）。"""
         ...
 
 

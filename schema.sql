@@ -30,6 +30,9 @@ CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conversation_id, id);
 CREATE TABLE IF NOT EXISTS sediment_state (
   conversation_id UUID PRIMARY KEY,
   last_msg_id BIGINT NOT NULL DEFAULT 0,
+  -- 滚动摘要水位线：已并入摘要的最大消息 id（增量摘要，services/sediment.py；
+  -- 旧库由代码 ALTER TABLE ... ADD COLUMN IF NOT EXISTS 自愈，此处为新建库的完整形态）
+  summary_msg_id BIGINT NOT NULL DEFAULT 0,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -93,6 +96,35 @@ CREATE TABLE IF NOT EXISTS mood_logs (
   energy REAL NOT NULL,                -- 0 疲惫 ~ 1 兴奋
   mood TEXT NOT NULL DEFAULT '',       -- 象限命名，如"开心"/"烦躁"
   note TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (user_id, day)
+);
+
+-- 记忆事实降级暂存（无用户沙箱/ohmo 记忆组件不可用时，conversations.remember_facts
+-- 落到这里兜底；代码侧 CREATE TABLE IF NOT EXISTS 懒建，本定义与之等价）
+CREATE TABLE IF NOT EXISTS pending_facts (
+  id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  content TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (user_id, content)
+);
+
+-- 音乐感知（模块七）：每日听歌打卡——"今天在听什么"。
+-- 听感 preset 映射 Russell 环状坐标（backend/music.py）；local_hour 记录打卡
+-- 时段（深夜打卡与听感组合是状态信号）。听歌史是强身份敏感数据：
+-- DELETE /v1/music/{uid} 一键清除，purge_user_data 联动。
+CREATE TABLE IF NOT EXISTS music_logs (
+  user_id TEXT NOT NULL,
+  day DATE NOT NULL,
+  local_hour SMALLINT NOT NULL CHECK (local_hour BETWEEN 0 AND 23),
+  track TEXT NOT NULL,                 -- 歌名（自由文本，≤80 字，入口过注入净化）
+  preset TEXT NOT NULL,                -- hype/groovy/calm/healing/wistful/venting
+  valence REAL NOT NULL,               -- 环状模型坐标
+  energy REAL NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  scene TEXT NOT NULL DEFAULT '',      -- 听歌场景（music.SCENES 的 key，可空）
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (user_id, day)

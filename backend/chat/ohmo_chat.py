@@ -46,6 +46,7 @@ for _p in (_BACKEND_DIR, _CHAT_DIR):
 import conversation_history  # noqa: E402
 import proactive  # noqa: E402
 import mood as mood_mod  # noqa: E402
+import music as music_mod  # noqa: E402
 from adapters.factory import build_default_gateway, get_knowledge_retriever, ohmo_available  # noqa: E402
 from config import getenv, require_env  # noqa: E402
 from core import crisis as crisis_mod  # noqa: E402
@@ -101,7 +102,9 @@ class ProactiveListener:
                     )
                     print("你 > ", file=sys.stderr, flush=True)
                 if total > 0:
-                    self._offset = max(self._offset, total)
+                    # 直接跟随 total：outbox 轮转后总行数会缩回，max() 会把
+                    # offset 卡在旧高位，轮转后新消息全部静默不可见
+                    self._offset = total
             except Exception:
                 continue  # 轮询失败静默重试
 
@@ -193,6 +196,8 @@ def main(argv: list[str] | None = None) -> int:
             query_text = merged  # 检索查询只用用户原话
             # 情绪注入：让 ohmo 带着连续的心情说话
             merged = mood_mod.inject(merged, mood_mod.load(user.home))
+            # 听感背景（音乐感知）：与多用户服务端同一条注入链
+            merged = music_mod.inject(merged, music_mod.fresh_context_line(user.user_id))
             # 知识注入：常驻手册 + 检索命中（插在情绪之上，稳定头部吃前缀缓存；
             # user.home 启用学科权重与 auto 自适应）
             merged = knowledge_context.augment(

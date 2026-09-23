@@ -30,5 +30,13 @@ Thumbs.db
 # ===== 知识检索索引（派生产物，build_index.py 生成；服务器可现场重建词法索引）=====
 backend/knowledge/index/
 
-# ===== 日志 =====
+# ===== 日志 / 运行时状态 =====
 *.log
+backend/.health_state
+
+# ===== 工具缓存 =====
+.pytest_cache/
+.ruff_cache/
+
+# ===== 评测运行时产物（审查表/注释引用真实对话内容，隐私数据不入库） =====
+backend/evals/

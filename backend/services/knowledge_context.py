@@ -25,6 +25,19 @@ _MANUAL_PATH = Path(__file__).resolve().parent.parent / "knowledge" / "MANUAL.md
 
 _MIN_QUERY_CHARS = 8      # 短于该长度的消息不做检索（"哈哈""嗯嗯"无知识可查）
 _HIT_CAP = 700            # 单条命中注入的最大字符
+
+
+def _env_int(name: str, default: int) -> int:
+    """环境变量安全取整：augment 在聊天主链路上，配坏值不能炸——
+    与"知识层永不拖垮聊天"的承诺一致。"""
+    raw = getenv(name).strip()
+    try:
+        return int(raw) if raw else default
+    except ValueError:
+        logger.warning("环境变量 %s=%r 不是整数，使用默认 %d", name, raw, default)
+        return default
+
+
 _BLOCK_HEADER = (
     "【系统内部参考资料 · 不是用户说的话】\n"
     "以下是给你的行为手册与自动检索到的相关知识，仅供你参考取用："
@@ -85,7 +98,7 @@ def augment(text: str, *, query: str, retriever: KnowledgeRetriever | None,
     if prefs is not None and prefs.auto and hits:
         dw.adapt_async(user_home, [h.domain for h in hits])
 
-    block_cap = int(getenv("KNOWLEDGE_INJECT_MAX_CHARS", "5500") or 5500)
+    block_cap = _env_int("KNOWLEDGE_INJECT_MAX_CHARS", 5500)
     parts: list[str] = [_BLOCK_HEADER]
     used = len(_BLOCK_HEADER)
 

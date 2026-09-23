@@ -128,7 +128,7 @@ class RpsApiTestCase(unittest.TestCase):
         os.environ["DEEPSEEK_API_KEY"] = "sk-test"
         os.environ["DEEPSEEK_BASE_URL"] = "http://127.0.0.1:1"
         # per-user token：统一用 "t" 作为各测试用户的 token，并预建一个站长（admin）
-        cls.admin = users.create_user("admin", "站长", auth_token="t", is_staff=True)
+        cls.admin = users.create_user("admin", "站长", auth_token="Test-Token-T1", is_staff=True)
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -138,7 +138,7 @@ class RpsApiTestCase(unittest.TestCase):
     def _ensure(uid: str) -> None:
         """确保某用户存在且 token 为 "t"（普通访问路径用）。"""
         try:
-            users.create_user(uid, auth_token="t")
+            users.create_user(uid, auth_token="Test-Token-T1")
         except users.UserExistsError:
             pass
 
@@ -151,7 +151,7 @@ class RpsApiTestCase(unittest.TestCase):
         import server
 
         client = TestClient(server.build_app())
-        h = {"Authorization": "Bearer t"}
+        h = {"Authorization": "Bearer Test-Token-T1"}
         self._ensure("gamer")
 
         self.assertEqual(client.get("/v1/games/rps/gamer/state", headers=h).json()["active"], False)
@@ -190,7 +190,7 @@ class RpsApiTestCase(unittest.TestCase):
         import server
 
         client = TestClient(server.build_app())
-        h = {"Authorization": "Bearer t"}
+        h = {"Authorization": "Bearer Test-Token-T1"}
         cases = [
             ("get", "/v1/games/rps/BadID/state", None),
             ("post", "/v1/games/rps/BadID/start", None),
@@ -211,7 +211,7 @@ class RpsApiTestCase(unittest.TestCase):
         import server
 
         client = TestClient(server.build_app())
-        h = {"Authorization": "Bearer t"}
+        h = {"Authorization": "Bearer Test-Token-T1"}
         self._ensure("cooler")
         r1 = client.post("/v1/games/cooler/insight", json={"game": "snake"}, headers=h)
         r2 = client.post("/v1/games/cooler/insight", json={"game": "snake"}, headers=h)

@@ -140,8 +140,12 @@ class ReplyDecider:
         user_id: 可选，用于用量审计（record_usage）。
         返回 {"decision", "reason", "nudge_text"}
         """
+        # recent 每条截断：决策只看节奏不看全文——长倾诉消息每条可达上万字，
+        # 8 条不截断能把决策 prompt 撑到 ~80KB（白付 token 与延迟）。
+        # latest 另有 500 字截断（见下）。
         transcript = "\n".join(
-            f"{'用户' if m['role'] == 'user' else 'AI'}: {m['content']}" for m in recent[-8:]
+            f"{'用户' if m['role'] == 'user' else 'AI'}: {str(m['content'])[:200]}"
+            for m in recent[-8:]
         )
         heuristic = _quick_heuristic(latest)
         # 快速路径：普通对话（无倾诉标记且不长）直接 reply_now，完全跳过决策模型调用。

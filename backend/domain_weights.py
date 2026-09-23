@@ -198,10 +198,11 @@ def state_lock(user_home: Path):
 
 
 def adapt_async(user_home: Path, hit_domains: list[str]) -> None:
-    """后台线程执行自适应（文件读写毫秒级，失败静默——增强项不拖累回复）。"""
+    """后台线程执行自适应（文件读写毫秒级，失败静默——增强项不拖累回复）。
+
+    走 core.bgtasks 有上限派发：突发流量下不再线程每事件无界 spawn。"""
     if not hit_domains:
         return
-    threading.Thread(
-        target=_adapt_job, args=(user_home, list(hit_domains)), daemon=True,
-        name="knowledge-weights",
-    ).start()
+    from core.bgtasks import spawn as spawn_bg
+
+    spawn_bg(_adapt_job, args=(user_home, list(hit_domains)), name="knowledge-weights")

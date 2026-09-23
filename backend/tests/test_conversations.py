@@ -111,9 +111,14 @@ class ConversationStoreTestCase(unittest.TestCase):
         conv = cv.get_conversation(c.id, "alice")
         self.assertEqual(conv.msg_count, 3)
 
-        ctx = cv.recent_messages_for_context(c.id)
-        self.assertEqual(len(ctx), 3)
-        self.assertEqual(ctx[0]["role"], "user")  # 正序
+        # 回归：get_messages 取"最近" limit 条且保持正序——旧版 ORDER BY id
+        # LIMIT 拿的是最旧 N 条，超长会话越聊越看不到最新消息
+        for i in range(3, 13):
+            cv.append_message(c.id, "user", f"第{i}条")
+        tail = cv.get_messages(c.id, "alice", limit=5)
+        self.assertEqual(len(tail), 5)
+        self.assertEqual(tail[0]["content"], "第8条")
+        self.assertEqual(tail[-1]["content"], "第12条")
 
         # 越权列表隔离
         self.assertEqual(cv.list_conversations("bob"), [])
@@ -178,12 +183,12 @@ class ServerConversationEndpointTestCase(unittest.TestCase):
         cls.client = TestClient(cls.app)
 
         # per-user token：直建用户（admin 站长 + alice/bob 普通）
-        cls.admin = users.create_user("admin", "站长", auth_token="admin-token", is_staff=True)
-        cls.admin_headers = {"Authorization": "Bearer admin-token"}
-        cls.alice = users.create_user("alice", "Alice", auth_token="alice-token")
-        cls.bob = users.create_user("bob", "Bob", auth_token="bob-token")
-        cls.alice_headers = {"Authorization": "Bearer alice-token"}
-        cls.bob_headers = {"Authorization": "Bearer bob-token"}
+        cls.admin = users.create_user("admin", "站长", auth_token="Test-Token-Staff1", is_staff=True)
+        cls.admin_headers = {"Authorization": "Bearer Test-Token-Staff1"}
+        cls.alice = users.create_user("alice", "Alice", auth_token="Test-Token-Alice1")
+        cls.bob = users.create_user("bob", "Bob", auth_token="Test-Token-Bob1")
+        cls.alice_headers = {"Authorization": "Bearer Test-Token-Alice1"}
+        cls.bob_headers = {"Authorization": "Bearer Test-Token-Bob1"}
         cls.headers = cls.alice_headers  # 兼容旧引用（大部分用例操作 alice）
 
     @classmethod
@@ -255,6 +260,34 @@ class ServerConversationEndpointTestCase(unittest.TestCase):
             self.client.get("/v1/conversations/bob/search?q=x", headers=self.headers).status_code,
             401,
         )
+
+    def _conv_count(self) -> int:
+        with cv.pool().connection() as conn:
+            return int(conn.execute(
+                "SELECT count(*)::int AS n FROM conversations WHERE user_id='alice'"
+            ).fetchone()["n"])
+
+    def test_chat_empty_message_no_orphan_conversation(self) -> None:
+        """回归：纯空白消息 400 且不建会话行——旧版先建会话再被 append 拒掉，
+        留下 0 消息的孤儿会话。"""
+        before = self._conv_count()
+        r = self.client.post(
+            "/v1/chat/alice", json={"message": "   "}, headers=self.headers)
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(self._conv_count(), before)
+
+    def test_chat_failure_cleans_up_created_conversation(self) -> None:
+        """回归：service.chat 抛异常（502）时，本次新建的会话行回滚——
+        旧版留下空会话残留在列表里。"""
+        import server
+        from unittest import mock
+
+        before = self._conv_count()
+        with mock.patch.object(server.service, "chat", side_effect=RuntimeError("boom")):
+            r = self.client.post(
+                "/v1/chat/alice", json={"message": "你好"}, headers=self.headers)
+        self.assertEqual(r.status_code, 502)
+        self.assertEqual(self._conv_count(), before)
 
     def test_chat_without_pg_graceful(self) -> None:
         """DATABASE_URL 指向不可达 → 会话端点 503，chat 降级为无会话模式。"""
