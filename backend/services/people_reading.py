@@ -258,10 +258,10 @@ def analyze(user_id: str, subject: str, observations: str, relation: str,
 
         client = OpenAI(
             api_key=api_key,
-            base_url=getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
+            base_url=getenv("DEEPSEEK_BASE_URL", "https://api.siliconflow.cn/v1"),
             timeout=60, max_retries=1,
         )
-    model = getenv("CHAT_MODEL", "deepseek-v4-flash")
+    model = getenv("CHAT_MODEL", "deepseek-ai/DeepSeek-V4-Flash")
     system, user = build_prompts(subject, observations, relation, retriever)
 
     def _call(extra_rule: str) -> str:

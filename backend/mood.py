@@ -223,7 +223,7 @@ def _job_thread(user_home: Path, api_key: str, recent: list[str],
                 # 后续更新线程全部堆积——超时是这条链路的呼吸阀
                 cli = OpenAI(
                     api_key=api_key,
-                    base_url=base_url or getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
+                    base_url=base_url or getenv("DEEPSEEK_BASE_URL", "https://api.siliconflow.cn/v1"),
                     timeout=30, max_retries=1,
                 )
             # 读→LLM→写全程持锁：避免与另一轮更新的 load/save 交错丢更新
@@ -231,7 +231,7 @@ def _job_thread(user_home: Path, api_key: str, recent: list[str],
                 current = load(user_home)
                 transcript = "\n".join(t[-200:] for t in recent[-6:])
                 resp = cli.chat.completions.create(
-                    model=getenv("CHAT_MODEL", "deepseek-v4-flash"),
+                    model=getenv("CHAT_MODEL", "deepseek-ai/DeepSeek-V4-Flash"),
                     messages=[
                         {"role": "system", "content": UPDATE_SYSTEM_PROMPT},
                         {"role": "user", "content":

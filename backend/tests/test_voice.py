@@ -179,5 +179,36 @@ class VoiceEndpointTestCase(unittest.TestCase):
                                          headers=h).status_code, 400)
 
 
+    def test_transcribe_accepts_bytearray(self) -> None:
+        """HTTP 端点流式累读传 bytearray：SDK 边界必须强转 bytes（线上实测修复）。"""
+        import voice as voice_mod
+
+        captured = {}
+
+        class _FakeResp:
+            text = "你好"
+
+        class _FakeAudio:
+            def create(self, *, model, file):
+                captured["file"] = file
+                return _FakeResp()
+
+        class _FakeCompletions:
+            pass
+
+        class _FakeChat:
+            pass
+
+        class _FakeClient:
+            audio = type("A", (), {"transcriptions": _FakeAudio()})()
+
+        out = voice_mod.transcribe_bytes(bytearray(b"fake-audio-bytes-1234"),
+                                         "audio.webm", "audio/webm",
+                                         client=_FakeClient())
+        self.assertEqual(out, "你好")
+        # 传给 SDK 的必须是 bytes（multipart 编码不接受 bytearray）
+        self.assertIsInstance(captured["file"][1], bytes)
+
+
 if __name__ == "__main__":
     unittest.main()

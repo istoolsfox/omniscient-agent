@@ -280,7 +280,7 @@ def generate_insight(record: dict[str, Any], persona: str, api_key: str,
             # 洞察在后台线程生成：挂死的上游必须能超时释放线程
             client = OpenAI(
                 api_key=api_key,
-                base_url=base_url or getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
+                base_url=base_url or getenv("DEEPSEEK_BASE_URL", "https://api.siliconflow.cn/v1"),
                 timeout=30, max_retries=1,
             )
         seq = " → ".join(MOVE_CN.get(m, m) for m in record.get("user_move_seq", []))
@@ -290,7 +290,7 @@ def generate_insight(record: dict[str, Any], persona: str, api_key: str,
             f"用户出拳序列：{seq}\n\n{persona or '（暂无用户画像）'}"
         )
         resp = client.chat.completions.create(
-            model=getenv("CHAT_MODEL", "deepseek-v4-flash"),
+            model=getenv("CHAT_MODEL", "deepseek-ai/DeepSeek-V4-Flash"),
             messages=[
                 {"role": "system", "content": INSIGHT_SYSTEM_PROMPT},
                 {"role": "user", "content": user_payload},

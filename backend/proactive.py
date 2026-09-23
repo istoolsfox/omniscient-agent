@@ -489,11 +489,11 @@ def generate_message(
             # 调度循环是串行的：一次挂死（SDK 默认 600s）会拖住所有用户的这一轮
             client = OpenAI(
                 api_key=api_key,
-                base_url=base_url or getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
+                base_url=base_url or getenv("DEEPSEEK_BASE_URL", "https://api.siliconflow.cn/v1"),
                 timeout=30, max_retries=1,
             )
         resp = client.chat.completions.create(
-            model=model or getenv("CHAT_MODEL", "deepseek-v4-flash"),
+            model=model or getenv("CHAT_MODEL", "deepseek-ai/DeepSeek-V4-Flash"),
             messages=[
                 {"role": "system", "content": PROACTIVE_SYSTEM_PROMPT},
                 {"role": "user", "content": user_payload},
@@ -509,7 +509,7 @@ def generate_message(
             # 的 OMNISCIENT_USER（统计错账）——宁可记 unknown 也不张冠李戴
             usage_mod.record_usage(
                 user_id or "unknown", "proactive",
-                model=model or getenv("CHAT_MODEL", "deepseek-v4-flash"),
+                model=model or getenv("CHAT_MODEL", "deepseek-ai/DeepSeek-V4-Flash"),
                 prompt_tokens=int(getattr(_u, "prompt_tokens", 0) or 0),
                 completion_tokens=int(getattr(_u, "completion_tokens", 0) or 0),
                 detail=f"trigger={trigger}",

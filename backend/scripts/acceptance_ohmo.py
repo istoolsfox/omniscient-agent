@@ -86,8 +86,8 @@ def run_memory_extract(messages: list[str]) -> tuple[int, bool, str]:
     from openharness.services.memory_extract import extract_memories_from_turn
 
     key = require_env("DEEPSEEK_API_KEY", hint="参考 backend/.env.example")
-    base_url = getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")
-    model = getenv("CHAT_MODEL", "deepseek-v4-flash")
+    base_url = getenv("DEEPSEEK_BASE_URL", "https://api.siliconflow.cn/v1")
+    model = getenv("CHAT_MODEL", "deepseek-ai/DeepSeek-V4-Flash")
 
     async def _extract() -> tuple[int, bool, str]:
         client = OpenAICompatibleClient(api_key=key, base_url=base_url)

@@ -68,12 +68,12 @@ def _init_workspace(user) -> bool:
 
 
 def _configure_provider(user, api_key: str) -> bool:
-    print("[2/4] 配置 DeepSeek provider（openai-compatible）")
-    base_url = getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")
-    model = getenv("CHAT_MODEL", "deepseek-v4-flash")
+    base_url = getenv("DEEPSEEK_BASE_URL", "https://api.siliconflow.cn/v1")
+    model = getenv("CHAT_MODEL", "deepseek-ai/DeepSeek-V4-Flash")
+    print(f"[2/4] 配置 {PROVIDER_NAME} provider（openai-compatible → {base_url}）")
     cmd = [
         _oh(), "provider", "add", PROVIDER_NAME,
-        "--label", "DeepSeek API",
+        "--label", "SiliconFlow (DeepSeek)",
         "--provider", "openai-compatible",
         "--api-format", "openai",
         "--auth-source", "openai_api_key",
@@ -118,7 +118,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="每用户 ohmo 工作区初始化")
     parser.add_argument("--user", required=True, help="用户 ID")
     parser.add_argument("--display-name", default="", help="显示名（缺省同 user_id）")
-    parser.add_argument("--api-key", default="", help="DeepSeek API key（优先于环境变量）")
+    parser.add_argument("--api-key", default="", help="LLM API key（优先于环境变量）")
     parser.add_argument("--provider-only", action="store_true", help="只重配 provider + gateway，跳过 init")
     args = parser.parse_args(argv)
 

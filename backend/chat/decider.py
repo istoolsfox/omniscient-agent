@@ -16,8 +16,8 @@ AI 保持倾听、不打断，等用户停顿时再回（用户发几句你一�
 
 配置（backend/.env 或环境变量）：
 - DEEPSEEK_API_KEY：必填
-- DEEPSEEK_BASE_URL：默认 https://api.deepseek.com/v1
-- CHAT_MODEL：默认 deepseek-v4-flash
+- DEEPSEEK_BASE_URL：默认 https://api.siliconflow.cn/v1
+- CHAT_MODEL：默认 deepseek-ai/DeepSeek-V4-Flash
 """
 
 from __future__ import annotations
@@ -119,7 +119,7 @@ class ReplyDecider:
                 "或执行 pip install openai"
             )
         else:
-            resolved_base = base_url or getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")
+            resolved_base = base_url or getenv("DEEPSEEK_BASE_URL", "https://api.siliconflow.cn/v1")
             # 决策在用户会话锁内同步执行：上游挂起若用 SDK 默认超时（600s），
             # 该用户后续消息全部排队、线程池被拖垮——必须短超时快降级
             self._client = OpenAI(api_key=api_key, base_url=resolved_base,
@@ -165,7 +165,7 @@ class ReplyDecider:
             f"倾诉倾向启发式评分：{heuristic:.2f}（0=普通对话，1=强倾诉）\n\n"
             f"最近对话：\n{transcript or '(无)'}"
         )
-        model = getenv("CHAT_MODEL", "deepseek-v4-flash")
+        model = getenv("CHAT_MODEL", "deepseek-ai/DeepSeek-V4-Flash")
         import time as _t
         _t0 = _t.monotonic()
         try:

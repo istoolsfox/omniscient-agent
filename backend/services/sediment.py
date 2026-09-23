@@ -65,7 +65,7 @@ def _default_client_factory() -> Any:
     # 沉淀在后台线程跑，但水位线窗口内锁着会话数据：挂死的上游必须能超时
     return OpenAI(
         api_key=getenv("DEEPSEEK_API_KEY"),
-        base_url=getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
+        base_url=getenv("DEEPSEEK_BASE_URL", "https://api.siliconflow.cn/v1"),
         timeout=30, max_retries=1,
     )
 

@@ -67,11 +67,11 @@ def generate_game_insight(game: str, record: dict[str, Any], persona: str,
             # 洞察在后台线程生成：挂死的上游必须能超时释放线程
             client = OpenAI(
                 api_key=api_key,
-                base_url=getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1"),
+                base_url=getenv("DEEPSEEK_BASE_URL", "https://api.siliconflow.cn/v1"),
                 timeout=30, max_retries=1,
             )
         resp = client.chat.completions.create(
-            model=getenv("CHAT_MODEL", "deepseek-v4-flash"),
+            model=getenv("CHAT_MODEL", "deepseek-ai/DeepSeek-V4-Flash"),
             messages=[
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": f"{build_payload(game, record)}\n\n{persona or '（暂无用户画像）'}"},

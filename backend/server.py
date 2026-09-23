@@ -1388,7 +1388,9 @@ def build_app() -> FastAPI:
             raise HTTPException(status_code=503, detail=str(exc))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
-        except Exception:
+        except Exception as exc:
+            # 静默 502 会把"供应商抖动/SDK 补丁冲突"都吞成一样的文案，排障全靠猜
+            logging.getLogger(__name__).warning("语音识别失败: %r", exc)
             raise HTTPException(status_code=502, detail="语音识别暂时不可用，请稍后再试")
         return {"text": text}
 
@@ -1417,7 +1419,8 @@ def build_app() -> FastAPI:
             raise HTTPException(status_code=503, detail=str(exc))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
-        except Exception:
+        except Exception as exc:
+            logging.getLogger(__name__).warning("语音合成失败: %r", exc)
             raise HTTPException(status_code=502, detail="语音合成暂时不可用，请稍后再试")
         return Response(content=data, media_type="audio/mpeg")
 

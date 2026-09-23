@@ -74,7 +74,12 @@ def _client(base_url: str, api_key: str) -> Any:
 
 def transcribe_bytes(audio: bytes, filename: str = "audio.webm",
                      content_type: str = "audio/webm", *, client: Any = None) -> str:
-    """音频字节 → 文本（OpenAI 兼容 /audio/transcriptions）。"""
+    """音频字节 → 文本（OpenAI 兼容 /audio/transcriptions）。
+
+    接受 bytearray（HTTP 端点流式累读的 body）并强转 bytes——openai SDK 的
+    multipart 编码遇到 bytearray 会抛伪装成连接错误的异常（2026-09-23 实测）。
+    """
+    audio = bytes(audio)
     if not audio:
         raise ValueError("空音频")
     if len(audio) > MAX_AUDIO_BYTES:
