@@ -152,6 +152,30 @@ class SubprocessOhmoGateway:
         return True, out
 
 
+class _NoFallbackOhmoGateway:
+    """无回退模式包装：inproc 异常转 (False, 可读文案)。
+
+    沙箱禁 exec（OMNISCIENT_NO_EXEC=1）后 subprocess 回退不可用，
+    inproc 成为唯一路径——它的结构性失败（缺 OpenHarness）与崩溃原本
+    设计为"上抛给链路回退"，没有链路时必须就地收敛成降级回复，
+    不能让聊天端点 500。
+    """
+
+    def __init__(self, inner: "InprocOhmoGateway") -> None:
+        self._inner = inner
+
+    def generate_reply(self, prompt: str, *, cont: bool, user: User) -> tuple[bool, str]:
+        try:
+            return self._inner.generate_reply(prompt, cont=cont, user=user)
+        except _InprocUnavailable as exc:
+            return False, f"ohmo 引擎不可用（当前部署无回退路径）: {exc}"
+        except (Exception, SystemExit) as exc:
+            return False, f"ohmo 生成失败（无回退模式）: {exc}"[:300]
+
+    def warmup(self, user: User) -> bool:
+        return self._inner.warmup(user)
+
+
 class InprocOhmoGateway:
     """进程内路径：OpenHarness runtime 直接生成（省掉每次冷启动）。"""
 

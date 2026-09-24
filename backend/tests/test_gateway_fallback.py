@@ -98,5 +98,50 @@ class HardenedGatewayTestCase(unittest.TestCase):
         self.assertIn("拦截", reply)
 
 
+class NoFallbackModeTestCase(unittest.TestCase):
+    """OMNISCIENT_NO_EXEC=1：网关不得组装 subprocess 链，异常须收敛为可读降级。"""
+
+    def tearDown(self) -> None:
+        import adapters.factory as factory
+
+        factory.build_default_gateway.cache_clear()
+
+    def test_no_exec_env_disables_subprocess_chain(self) -> None:
+        import os
+
+        import adapters.factory as factory
+        from adapters.ohmo_gateway import ChainedOhmoGateway, _NoFallbackOhmoGateway
+
+        old = os.environ.pop("OMNISCIENT_NO_EXEC", None)
+        try:
+            factory.build_default_gateway.cache_clear()
+            chained = factory.build_default_gateway()
+            self.assertIsInstance(chained._inner, ChainedOhmoGateway)
+
+            os.environ["OMNISCIENT_NO_EXEC"] = "1"
+            factory.build_default_gateway.cache_clear()
+            solo = factory.build_default_gateway()
+            self.assertNotIsInstance(solo._inner, ChainedOhmoGateway)
+            self.assertIsInstance(solo._inner, _NoFallbackOhmoGateway)
+        finally:
+            if old is None:
+                os.environ.pop("OMNISCIENT_NO_EXEC", None)
+            else:
+                os.environ["OMNISCIENT_NO_EXEC"] = old
+            factory.build_default_gateway.cache_clear()
+
+    def test_no_fallback_converts_crash_to_readable_reply(self) -> None:
+        from adapters.ohmo_gateway import _InprocUnavailable, _NoFallbackOhmoGateway
+
+        class _Boom:
+            def generate_reply(self, prompt, *, cont, user):
+                raise _InprocUnavailable("缺 OpenHarness")
+
+        ok, reply = _NoFallbackOhmoGateway(_Boom()).generate_reply(
+            "hi", cont=False, user=None)
+        self.assertFalse(ok)
+        self.assertIn("不可用", reply)
+
+
 if __name__ == "__main__":
     unittest.main()

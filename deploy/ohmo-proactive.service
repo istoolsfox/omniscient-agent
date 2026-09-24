@@ -1,8 +1,10 @@
-# omniscient-agent 主动关怀守护（proactive.py --daemon）
+# omniscient-agent 主动关怀守护（proactive.py --daemon；沙箱硬化版）
 # 安装（服务器）：
 #   sudo cp deploy/ohmo-proactive.service /etc/systemd/system/
 #   sudo systemctl daemon-reload && sudo systemctl enable --now ohmo-proactive
 # 验证：systemctl status ohmo-proactive；journalctl -u ohmo-proactive -f
+# 沙箱策略与 ohmo-agent.service 同款（文件系统只读+禁 exec），
+# 差异仅资源上限——两个 unit 的加固指令保持同步修改。
 [Unit]
 Description=omniscient-agent proactive care daemon
 After=network.target postgresql.service
@@ -14,8 +16,11 @@ StartLimitBurst=5
 [Service]
 Type=simple
 User=toolsfox
+Group=toolsfox
 WorkingDirectory=/home/toolsfox/omniscient-agent/backend
 Environment=PYTHONUNBUFFERED=1
+# 沙箱禁 exec 部署标记：守护启动时进程内自锁（core/execlock.py）
+Environment=OMNISCIENT_NO_EXEC=1
 ExecStart=/home/toolsfox/OpenHarness/.venv/bin/python proactive.py --daemon
 Restart=always
 RestartSec=30
@@ -23,6 +28,45 @@ RestartSec=30
 # （防泄漏拖垮同机合租的其他服务）
 MemoryMax=200M
 LimitNOFILE=2048
+
+# ---- 文件系统沙箱 ----
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/toolsfox/.omniscient
+PrivateTmp=yes
+UMask=0077
+
+# ---- 内核与设备 ----
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+PrivateDevices=yes
+
+# ---- 能力与提权 ----
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RemoveIPC=yes
+
+# ---- 系统调用 ----
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# 放行 seccomp(2) 本身：进程内 execlock 要用它叠加自锁过滤器
+#（seccomp 只能层层收紧不能放宽，放行它不构成逃逸面）
+SystemCallFilter=seccomp
+SystemCallFilter=~@privileged @mount @swap @debug @obsolete
+# 命令执行禁令不在 unit 层做：NoNewPrivileges 下 systemd 在 exec 启动命令
+# 之前就装好过滤器，静态禁 execve 会连启动本身一起杀（实测 203/EXEC）。
+# 改由进程内 seccomp 自锁（core/execlock.py，启动完成后 TSYNC 全线程生效）。
 
 [Install]
 WantedBy=multi-user.target

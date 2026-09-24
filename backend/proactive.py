@@ -749,6 +749,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"完成：{len(sent)} 条主动消息")
         return 0
     if args.daemon:
+        # 守护同样 exec 自锁（与 ohmo-agent 一致，OMNISCIENT_NO_EXEC=1 时生效）
+        try:
+            from core.execlock import install_if_configured
+
+            install_if_configured()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[execlock] 安装异常（忽略）: {exc!r}", flush=True)
         run_daemon(api_key, args.interval)
         return 0
     parser.print_help()

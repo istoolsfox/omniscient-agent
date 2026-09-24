@@ -275,7 +275,15 @@ def conversations_enabled() -> bool:
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
-    """应用生命周期：启动时后台预热 inproc runtime（可关）；关闭时释放 PG 池。"""
+    """应用生命周期：启动时 exec 自锁 + 后台预热 inproc runtime（可关）；关闭时释放 PG 池。"""
+    # exec 自锁赶在一切业务初始化之前：此后进程内任何 execve 一律 EPERM
+    # （OMNISCIENT_NO_EXEC=1 时生效；失败告警不阻断——见 core/execlock.py）
+    try:
+        from core.execlock import install_if_configured
+
+        install_if_configured()
+    except Exception as exc:  # noqa: BLE001 — 自锁失败不挡启动，其余防护仍在
+        print(f"[execlock] 安装异常（忽略）: {exc!r}", flush=True)
     if getenv("OMNISCIENT_WARMUP", "1") != "0":
 
         def _warmup_thread() -> None:

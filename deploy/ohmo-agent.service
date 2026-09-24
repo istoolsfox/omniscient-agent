@@ -1,0 +1,75 @@
+# omniscient-agent HTTP 服务（沙箱硬化版）
+#
+# 安全模型（2026-09 定稿，docs/CODE_PRINCIPLES.md 安全优先级）：
+# - 文件系统：全系统+家目录只读，仅 ~/.omniscient（用户数据/会话/记忆）可写
+#   → 注入即使驱动任意代码，也改不了代码与语料（重启自愈）、碰不了系统文件
+# - 命令执行：SystemCallFilter 显式禁 execve/execveat（一律 EPERM）
+#   → os.system/subprocess/posix_spawn 全废；配合代码侧 OMNISCIENT_NO_EXEC=1
+#   （网关不组装 subprocess 回退、evolution 提炼进程内化），服务永不fork-exec
+# - 内核面：能力集清空、内核参数/模块/日志/控制组全保护、设备不可见
+# - 保留：读代码/语料/记忆文件（功能所需）、IPv4/IPv6 出网（LLM API）、
+#   ~/.omniscient 内读写（用户自己的会话与记忆——产品语义即如此）
+# 验证：systemd-run -p SystemCallFilter=@system-service -p SystemCallFilter=~@exec \
+#       --uid=toolsfox <py> -c "import subprocess;subprocess.run(['ls'])" 应报 PermissionError
+[Unit]
+Description=omniscient-agent HTTP service
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=toolsfox
+Group=toolsfox
+WorkingDirectory=/home/toolsfox/omniscient-agent/backend
+Environment=PYTHONUNBUFFERED=1
+# 沙箱禁 exec 部署标记：网关退化为单 inproc + 异常收敛（见 adapters/factory.py）
+Environment=OMNISCIENT_NO_EXEC=1
+ExecStart=/home/toolsfox/OpenHarness/.venv/bin/python server.py --host 0.0.0.0 --port 8000
+Restart=always
+RestartSec=3
+MemoryMax=800M
+LimitNOFILE=4096
+
+# ---- 文件系统沙箱 ----
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/toolsfox/.omniscient
+PrivateTmp=yes
+UMask=0077
+
+# ---- 内核与设备 ----
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+PrivateDevices=yes
+
+# ---- 能力与提权 ----
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RemoveIPC=yes
+
+# ---- 系统调用 ----
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# 放行 seccomp(2) 本身：进程内 execlock 要用它叠加自锁过滤器
+#（seccomp 只能层层收紧不能放宽，放行它不构成逃逸面）
+SystemCallFilter=seccomp
+SystemCallFilter=~@privileged @mount @swap @debug @obsolete
+SystemCallErrorNumber=EPERM
+# 命令执行禁令不在 unit 层做：NoNewPrivileges 下 systemd 在 exec 启动命令
+# 之前就装好过滤器，静态禁 execve 会连启动本身一起杀（实测 SIGSYS/203）。
+# 改由进程内 seccomp 自锁（core/execlock.py，OMNISCIENT_NO_EXEC=1 时启动后
+# TSYNC 全线程生效——execve/execveat 一律 EPERM，子进程路线全废）。
+
+[Install]
+WantedBy=multi-user.target

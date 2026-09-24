@@ -38,7 +38,15 @@ def build_default_gateway() -> OhmoGateway:
     """默认回复网关：安全护栏包住"主备链"（inproc 优先，失败回退 subprocess）。
 
     护栏放在链外层：无论走哪条传输路径，防注入与输出校验都生效。
+    OMNISCIENT_NO_EXEC=1（systemd 沙箱禁 exec 部署）时不组装 subprocess
+    回退——链路退化为单 inproc + 异常收敛包装，绝不尝试注定 EPERM 的调用。
     """
+    from config import getenv
+
+    if getenv("OMNISCIENT_NO_EXEC", "").strip() == "1":
+        from adapters.ohmo_gateway import _NoFallbackOhmoGateway
+
+        return HardenedOhmoGateway(_NoFallbackOhmoGateway(InprocOhmoGateway()))
     return HardenedOhmoGateway(
         ChainedOhmoGateway(
             primary=InprocOhmoGateway(),

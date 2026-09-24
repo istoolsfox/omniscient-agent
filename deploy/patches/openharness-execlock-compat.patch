@@ -1,0 +1,22 @@
+diff --git a/src/openharness/prompts/environment.py b/src/openharness/prompts/environment.py
+index af76f27..10379e4 100644
+--- a/src/openharness/prompts/environment.py
++++ b/src/openharness/prompts/environment.py
+@@ -79,7 +79,7 @@ def detect_git_info(cwd: str) -> tuple[bool, str | None]:
+             stdin=subprocess.DEVNULL,
+         )
+         is_git = result.returncode == 0 and result.stdout.strip() == "true"
+-    except (FileNotFoundError, subprocess.TimeoutExpired):
++    except (OSError, subprocess.TimeoutExpired):
+         return False, None
+ 
+     if not is_git:
+@@ -95,7 +95,7 @@ def detect_git_info(cwd: str) -> tuple[bool, str | None]:
+             stdin=subprocess.DEVNULL,
+         )
+         branch = result.stdout.strip() if result.returncode == 0 else None
+-    except (FileNotFoundError, subprocess.TimeoutExpired):
++    except (OSError, subprocess.TimeoutExpired):
+         branch = None
+ 
+     return True, branch

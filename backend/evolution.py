@@ -19,7 +19,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import subprocess
 import sys
 import threading
 import time
@@ -30,7 +29,7 @@ _BACKEND_DIR = str(Path(__file__).resolve().parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
-from config import getenv, ohmo_python, require_env  # noqa: E402
+from config import getenv, require_env  # noqa: E402
 from users import WATERMARK_FILE, User, env_swap_lock, list_users, user_env, user_lock  # noqa: E402
 
 PENDING_FILE = "sessions/.pending_messages.json"
@@ -75,47 +74,6 @@ def _atomic_write_json(path: Path, payload: list[str]) -> None:
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, path)
-
-
-def extract_memories(user: User, messages: list[str]) -> dict[str, Any]:
-    """在用户沙箱子进程中执行 memory_extract，返回 {count, skipped, reason}。"""
-    pending = user.home / PENDING_FILE
-    _atomic_write_json(pending, messages)
-    cmd = [
-        ohmo_python(),
-        str(Path(__file__).resolve()),
-        "--user", user.user_id,
-        "--extract-from", str(pending),
-    ]
-    # env 构造与 inproc 的整窗环境交换互斥（跨用户沙箱泄漏的同一道闸）
-    with env_swap_lock:
-        env = user_env(user)
-    try:
-        r = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=300,
-            cwd=str(user.home),
-            env=env,
-        )
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "count": 0, "skipped": False, "reason": "memory_extract 子进程超时（300 秒）"}
-    except OSError as exc:
-        return {"ok": False, "count": 0, "skipped": False, "reason": f"无法启动子进程: {exc}"}
-    if r.returncode != 0:
-        detail = (r.stderr or r.stdout or "").strip()
-        return {"ok": False, "count": 0, "skipped": False, "reason": f"memory_extract 失败（exit {r.returncode}）：{detail[-300:]}"}
-    try:
-        result = json.loads(r.stdout.strip().splitlines()[-1])
-        return {
-            "ok": bool(result.get("ok", True)),
-            "count": int(result.get("count", 0)),
-            "skipped": bool(result.get("skipped", False)),
-            "reason": str(result.get("reason") or ""),
-        }
-    except (json.JSONDecodeError, IndexError, ValueError) as exc:
-        return {"ok": False, "count": 0, "skipped": False, "reason": f"解析提炼结果失败: {exc}"}
 
 
 def run_evolution_cycle(user: User) -> dict[str, Any]:
@@ -241,12 +199,12 @@ def _suspicious(text: str) -> bool:
     return _suspicious_fact(text)
 
 
-def _worker_extract(user_id: str, messages_file: str) -> int:
-    """子进程模式：在已隔离的环境里执行提炼并打印 JSON 结果。"""
-    from users import get_user
+def _extract_core(user: User, messages: list[str]) -> dict[str, Any]:
+    """提炼核心（进程内逻辑，CLI 与服务内两条路径共用）。
 
-    user = get_user(user_id)
-    messages = json.loads(Path(messages_file).read_text(encoding="utf-8"))
+    调用约定：必须处于该用户的沙箱环境窗口内（服务内由 extract_memories
+    用 sandbox_env 保证；CLI 模式天然隔离）。
+    """
     # 提炼前先净化源消息：注入措辞根本不进提炼器
     dropped = len(messages)
     messages = [m for m in messages if isinstance(m, str) and not _suspicious(m)]
@@ -268,8 +226,7 @@ def _worker_extract(user_id: str, messages_file: str) -> int:
             sys.path.insert(0, str(_root))
         from ohmo.memory import add_memory_entry
     except Exception as exc:
-        print(json.dumps({"ok": False, "count": 0, "skipped": False, "reason": f"OpenHarness 不可用: {exc}"}))
-        return 1
+        return {"ok": False, "count": 0, "skipped": False, "reason": f"OpenHarness 不可用: {exc}"}
 
     import asyncio
 
@@ -319,7 +276,39 @@ def _worker_extract(user_id: str, messages_file: str) -> int:
         finally:
             await client.close()
 
-    print(json.dumps(asyncio.run(_extract()), ensure_ascii=False))
+    # 子进程模式原有 300s 超时语义在进程内等价保留（挂死只烧一个后台线程）
+    try:
+        return asyncio.run(asyncio.wait_for(_extract(), timeout=EXTRACT_TIMEOUT_SECONDS))
+    except asyncio.TimeoutError:
+        return {"ok": False, "count": 0, "skipped": False, "reason": f"memory_extract 超时（{EXTRACT_TIMEOUT_SECONDS} 秒）"}
+
+
+EXTRACT_TIMEOUT_SECONDS = 300
+
+
+def extract_memories(user: User, messages: list[str]) -> dict[str, Any]:
+    """服务内路径：进程内提炼 + 用户沙箱环境窗口（与 inproc 网关同一道闸）。
+
+    旧版起子进程做隔离；服务进程被 systemd 沙箱禁 exec 后子进程不再可用，
+    环境隔离改由 sandbox_env 差量交换承担（还原纪律与 inproc 网关一致）。
+    """
+    from adapters.ohmo_gateway import sandbox_env
+    from users import user_env
+
+    try:
+        with env_swap_lock, sandbox_env(user_env(user)):
+            return _extract_core(user, messages)
+    except Exception as exc:  # noqa: BLE001 — 提炼失败不阻塞主链路，回报可读原因
+        return {"ok": False, "count": 0, "skipped": False, "reason": f"提炼失败: {exc}"}
+
+
+def _worker_extract(user_id: str, messages_file: str) -> int:
+    """CLI 子进程模式（部署/调试用）：在已隔离的进程里执行提炼并打印 JSON。"""
+    from users import get_user
+
+    user = get_user(user_id)
+    messages = json.loads(Path(messages_file).read_text(encoding="utf-8"))
+    print(json.dumps(_extract_core(user, messages), ensure_ascii=False))
     return 0
 
 

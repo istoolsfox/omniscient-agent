@@ -102,6 +102,34 @@ ssh toolsfox-ohmo 'sudo journalctl -u ohmo-agent -f'
 - Mac 端随时 `./deploy/pull_backup.sh` 拉回本机 `~/Backups/ohmo-agent/`（异地容灾）。
 - 恢复：库 `gunzip -c ohmo-db-*.sql.gz | psql "$DATABASE_URL"`；沙箱 `tar xzf users-sandbox-*.tar.gz -C ~/.omniscient`。
 
+## 🧊 systemd 沙箱（2026-09-24 上线）
+
+两个服务 unit（`deploy/ohmo-agent.service` / `ohmo-proactive.service`）已带全套加固：
+- **文件系统**：`ProtectSystem=strict` + `ProtectHome=read-only`，唯一可写路径
+  `/home/toolsfox/.omniscient`（用户会话/记忆）——代码、语料、系统文件全部只读，
+  被攻破也无法篡改代码实现持久化；
+- **内核面**：能力集清空、内核参数/模块/日志/时钟/主机名全保护、设备不可见、
+  `NoNewPrivileges`、`RestrictNamespaces`；
+- **系统调用**：白名单 `@system-service` + 放行 `seccomp`（进程内自锁要用），
+  禁 `@privileged @mount @swap @debug @obsolete`（EPERM 模式）；
+- **禁执行命令**：unit 层禁 execve 会连 ExecStart 一起杀（NoNewPrivileges 下
+  systemd 在 exec 前装过滤器，实测 SIGSYS/203）——改由**进程内 seccomp 自锁**
+  （`core/execlock.py`，`OMNISCIENT_NO_EXEC=1` 时启动后 TSYNC 全线程禁
+  execve/execveat）。内核级证据：`grep Seccomp /proc/<pid>/status` = 2，
+  过滤器层数 systemd 基线+1。
+
+配套改造（无 exec 后的功能等价）：
+- evolution 记忆提炼进程内化（sandbox_env 环境窗口，CLI 模式保留供部署调试）；
+- 网关 `OMNISCIENT_NO_EXEC=1` 时不组装 subprocess 回退（异常收敛为可读文案）；
+- **必打补丁** `deploy/patches/openharness-execlock-compat.patch`：OpenHarness
+  `detect_git_info` 的异常捕获扩到 OSError——execlock 下 git 探测拿 EPERM，
+  不补会炸每一条聊天。应用方式同其他 OpenHarness 补丁：
+  `cd ~/OpenHarness && git apply ~/omniscient-agent/deploy/patches/openharness-execlock-compat.patch`
+
+保留的能力（产品语义所需）：读代码/语料/用户自己的记忆与会话文件（`~/.omniscient`
+内读写）、IPv4/IPv6 出网（LLM/语音 API）。剩余风险：出网未按目标限权（SF 是 CDN
+多 IP，维护成本高未做）。
+
 ## 🔐 安全运维（2026-09 审计后必做清单）
 
 ### 1. 吊销并更换 DeepSeek key（backend/.env 已出库 git）
