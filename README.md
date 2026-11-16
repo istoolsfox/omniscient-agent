@@ -8,6 +8,8 @@
 ![Language: Python](https://img.shields.io/badge/language-Python-3776AB)
 ![Status: v0.4](https://img.shields.io/badge/status-v0.4-blue)
 
+> 写完代码跑 `./check.sh`（密钥 / 调试残留 / 大文件 / ruff）。ruff 基线 53 错待清，红是历史债，不是这次改坏的。
+
 ## 核心特性
 
 | 特性 | 一句话 | 详情 |
